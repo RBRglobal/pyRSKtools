@@ -26,19 +26,27 @@ if TYPE_CHECKING:
 def open(self: RSK) -> None:
     """Open an RBR RSK file and read any available metadata.
 
+    Args:
+        fname (str): file name of the RSK dataset.
+        readHiddenChannels (bool, optional): read hidden channels when set as True. Defaults to False.
+
     Makes a connection to an RSK (SQLite format) database as obtained
     from an RBR data logger and reads in the instrument's metadata. It populates
     the current instance with the metadata.
 
     Example:
 
-    >>> rsk = RSK("example.rsk", readHiddenChannels=True)
+    >>> from pyrsktools import RSK
+    ... rsk = RSK("example.rsk", readHiddenChannels=True)
     ... rsk.open()
 
     This method is automatically invoked when using the RSK class context manager:
 
-    >>> with RSK("example.rsk") as rsk:
+    >>> from pyrsktools import RSK
+    ... with RSK("example.rsk") as rsk:
     ...    # RSK is open here
+
+    NOTE: RSK file with the type of EPdesktop does not contain hidden-channel data, so hidden-channel data is not accessible even when readHiddenChannels sets as True.
     """
     # Check if the file exists
     if not os.path.isfile(self.filename):
