@@ -735,6 +735,114 @@ def readprocesseddata(
     self.processedData = self._reader.processedData(self.channels, t1, t2)
 
 
+# def csv2rsk(
+#     cls: Type[RSK],
+#     fname: str,
+#     model: str = "unknown",
+#     serialID: int = 0,
+#     firmwareVersion: str = "NA",
+#     firmwareType: int = 103,
+#     partNumber: str = "unknown",
+# ) -> RSK:
+#     """Convert a CSV file into an :class:`RSK` class instance.
+
+#     Args:
+#         fname (str): name of the CSV file
+#         model (str, optional):  instrument model from which data was collected. Defaults to "unknown".
+#         serialID (int, optional): serial ID of the instrument. Defaults to 0.
+#         firmwareVersion (str, optional): firmware version of the instrument, e.g., 1.135. Defaults to "NA".
+#         firmwareType(int, optional): firmware type of the instrument, e.g., 103. Defaults to 103.
+#         partNumber (str, optional):  instrument part number. Defaults to "unknown".
+
+#     Returns:
+#         RSK: :class:`RSK` class instance populated with the given CSV data.
+
+#     The function reads in a CSV file and creates an :class:`RSK` class instance. The header of
+#     the CSV file must follow exactly the format below to make the function work:
+
+#         | "timestamp (ms)","conductivity (mS/cm)","temperature (°C)","pressure (dbar)"
+#         | 1564099200000,49.5392,21.8148,95.387
+#         | 1564099200167,49.5725,21.8453,95.311
+#         | 1564099200333,49.5948,21.8752,95.237
+
+#     where the first column represents the timestamp, which is milliseconds elapsed since Jan 1 1970
+#     (i.e. UNIX time or POSIX time). The header for each column is comprised with channel name followed by
+#     space and unit (with parentheses) with double quotes.
+
+#     Example:
+
+#     >>> rsk = RSK.csv2rsk("example.csv")
+#     ... # Optional arguments
+#     ... rsk = RSK.csv2rsk("example.csv", model="RBRconcerto", serialID=200004)
+#     """
+#     # Have to use builtins here because we defined an `open()` method above
+#     with builtins.open(fname, "r", newline="") as f:
+#         reader = csv.reader(f, delimiter=",", quoting=csv.QUOTE_NONNUMERIC)
+#         header = next(reader)
+
+#         if "time" not in header[0].lower():
+#             raise ValueError(f'Expected CSV column 0 ("{header[0]}") to have name "timestamp"')
+
+#         rsk = cls(fname)
+#         types = [("timestamp", "datetime64[ms]")]
+#         channelNames = {}  # Keep track of how many times we have hit a specific channel name
+#         channelRegex = re.compile(r"(.*)\s+\((.*)\)")
+#         for i, channelInfo in enumerate(header[1:]):
+#             if match := channelRegex.match(channelInfo):
+#                 dbName = match.group(1)
+#                 channelName = formatchannelname(dbName)
+#                 units = match.group(2)
+#             else:
+#                 raise ValueError(f"Encountered invalid column name format: {channelInfo}")
+
+#             if channelName not in channelNames:
+#                 channelNames[channelName] = 0
+#             else:
+#                 channelNames[channelName] += 1
+#                 channelName = f"{channelName}{channelNames[channelName]}"
+
+#             rsk.channels.append(
+#                 Channel(
+#                     channelID=i + 1,
+#                     shortName=channelName,
+#                     longName=channelName,
+#                     units=units,
+#                     _dbName=dbName,
+#                 )
+#             )
+
+#             types.append((channelName, "float64"))
+
+#         rsk.data = np.fromiter(((rsktime2datetime(int(r[0])), *r[1:]) for r in reader), dtype=types)
+#         rsk.dbInfo = DbInfo(
+#             version=RSKEPDesktopReader.MAX_SUPPORTED_SEMVER,
+#             type=RSKEPDesktopReader.TYPE,
+#         )
+#         rsk.instrument = Instrument(
+#             instrumentID=1,
+#             model=model,
+#             firmwareVersion=firmwareVersion,
+#             firmwareType=firmwareType,
+#             partNumber=partNumber,
+#         )
+#         rsk.deployment = Deployment(
+#             deploymentID=1,
+#             instrumentID=1,
+#             comment="",
+#             loggerStatus=None,
+#             loggerTimeDrift=None,
+#             timeOfDownload=np.datetime64("now", "ms"),
+#             name=fname,
+#             sampleSize=None,
+#         )
+#         rsk.epoch = Epoch(
+#             deploymentID=1,
+#             startTime=np.min(rsk.data["timestamp"]),
+#             endTime=np.max(rsk.data["timestamp"]),
+#         )
+#         return rsk
+
+
 def csv2rsk(
     cls: Type[RSK],
     fname: str,
@@ -743,6 +851,7 @@ def csv2rsk(
     firmwareVersion: str = "NA",
     firmwareType: int = 103,
     partNumber: str = "unknown",
+    DDmode: bool = False,
 ) -> RSK:
     """Convert a CSV file into an :class:`RSK` class instance.
 
@@ -775,72 +884,32 @@ def csv2rsk(
     ... # Optional arguments
     ... rsk = RSK.csv2rsk("example.csv", model="RBRconcerto", serialID=200004)
     """
+
     # Have to use builtins here because we defined an `open()` method above
-    with builtins.open(fname, "r", newline="") as f:
+    with builtins.open(fname, "r", newline="", encoding="UTF-8") as f:
         reader = csv.reader(f, delimiter=",", quoting=csv.QUOTE_NONNUMERIC)
         header = next(reader)
 
         if "time" not in header[0].lower():
             raise ValueError(f'Expected CSV column 0 ("{header[0]}") to have name "timestamp"')
-
-        rsk = cls(fname)
-        types = [("timestamp", "datetime64[ms]")]
-        channelNames = {}  # Keep track of how many times we have hit a specific channel name
-        channelRegex = re.compile(r"(.*)\s+\((.*)\)")
-        for i, channelInfo in enumerate(header[1:]):
-            if match := channelRegex.match(channelInfo):
-                dbName = match.group(1)
-                channelName = formatchannelname(dbName)
-                units = match.group(2)
-            else:
-                raise ValueError(f"Encountered invalid column name format: {channelInfo}")
-
-            if channelName not in channelNames:
-                channelNames[channelName] = 0
-            else:
-                channelNames[channelName] += 1
-                channelName = f"{channelName}{channelNames[channelName]}"
-
-            rsk.channels.append(
-                Channel(
-                    channelID=i + 1,
-                    shortName=channelName,
-                    longName=channelName,
-                    units=units,
-                    _dbName=dbName,
-                )
+        else:
+            # Assume input timestamps in CSV files are rsktime
+            timestamps = np.fromiter(
+                ((rsktime2datetime(int(r[0]))) for r in reader), dtype="datetime64[ms]"
             )
 
-            types.append((channelName, "float64"))
+    # TODO: need specify in documentation for the required header format: channelName (unit)
+    varNameAndUnit = header[1:]
+    channels = [var.split("(")[0].replace('"', "").strip() for var in varNameAndUnit]
+    units = [var.split("(")[1].replace('"', "").replace(")", "").strip() for var in varNameAndUnit]
 
-        rsk.data = np.fromiter(((rsktime2datetime(int(r[0])), *r[1:]) for r in reader), dtype=types)
-        rsk.dbInfo = DbInfo(
-            version=RSKEPDesktopReader.MAX_SUPPORTED_SEMVER,
-            type=RSKEPDesktopReader.TYPE,
-        )
-        rsk.instrument = Instrument(
-            instrumentID=1,
-            model=model,
-            firmwareVersion=firmwareVersion,
-            firmwareType=firmwareType,
-            partNumber=partNumber,
-        )
-        rsk.deployment = Deployment(
-            deploymentID=1,
-            instrumentID=1,
-            comment="",
-            loggerStatus=None,
-            loggerTimeDrift=None,
-            timeOfDownload=np.datetime64("now", "ms"),
-            name=fname,
-            sampleSize=None,
-        )
-        rsk.epoch = Epoch(
-            deploymentID=1,
-            startTime=np.min(rsk.data["timestamp"]),
-            endTime=np.max(rsk.data["timestamp"]),
-        )
-        return rsk
+    # Get the values from the CSV file
+    data = np.genfromtxt(fname, delimiter=",", skip_header=1, dtype="float64")
+    values = data[:, 1:]
+
+    rsk = cls.create(timestamps=timestamps, values=values, units=units, channels=channels)
+
+    return rsk  # type: ignore
 
 
 def close(self: RSK) -> None:

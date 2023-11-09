@@ -57,6 +57,7 @@ def create(
     filename: str = "sample.rsk",
     model: str = "unknown",
     serialID: int = 0,
+    DDmode: bool = False,
 ) -> RSK:
     """Create an :class:`RSK` instance from given time series data.
 
@@ -74,7 +75,7 @@ def create(
 
     Creates an instance of this class containing data and channels specified by the user.
     For example, the data could originate from a CTD on a profiling float or a glider.
-    The data could even come from CTDs from manufacturers.
+    The data could even come from CTDs from other manufacturers.
     The purpose of this function is to allow users to easily apply pyRSKtools post-processing
     and visualization functions to any dataset. It is particularly convenient when one needs to
     compare data measured with an RBR CTD to other sources (e.g., other CTDs or bottle samples).
@@ -94,6 +95,7 @@ def create(
     if len(timestamps) == 0 or len(values) == 0 or len(channels) == 0 or len(units) == 0:
         raise ValueError("Argument given with length of zero.")
 
+    # Check consistency among input arguments
     n, m = len(timestamps), len(channels)
 
     if len(units) != m:
@@ -161,7 +163,7 @@ def create(
     rsk.epoch = Epoch(
         deploymentID=rsk.deployment.deploymentID,
         startTime=rsk.data["timestamp"][0],
-        endTime=rsk.data["timestamp"][1] if rsk.data.size > 1 else rsk.data["timestamp"][0],
+        endTime=rsk.data["timestamp"][-1],
     )
     # Chooses schedule type as "continuous" by default.
     # TODO: double-check whether if the above choice is reasonable
@@ -173,7 +175,7 @@ def create(
     rsk.scheduleInfo = ContinuousInfo(
         continuousID=1,
         scheduleID=rsk.schedule.scheduleID,
-        samplingPeriod=np.average(np.diff(rsk.data["timestamp"].astype("uint64"))),
+        samplingPeriod=round(np.nanmedian(np.diff(rsk.data["timestamp"].astype("uint64")))),
     )
 
     rsk.appendlog("RSK instance created by the RSK.create() class method.")
