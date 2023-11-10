@@ -909,6 +909,35 @@ def csv2rsk(
 
     rsk = cls.create(timestamps=timestamps, values=values, units=units, channels=channels)
 
+    # revise sampling rate if data in DD mode
+    if DDmode:
+        timeDiff = np.diff(rsk.data["timestamp"].astype("uint64"))
+        fastPeriod = round(np.nanmedian(timeDiff))
+        timeDiff[(timeDiff < fastPeriod + 5) & (timeDiff > fastPeriod - 5)] = np.nan
+
+        slowPeriod = round(np.nanmedian(timeDiff))
+        slowIdx = np.where(~np.isnan(timeDiff))[0]
+        slowIdx2 = np.where(np.diff(slowIdx) > 1)[0]
+
+        p = rsk.data["pressure"]
+        if p[slowIdx2[-1] + 1] > p[slowIdx2[-1]]:
+            direction = "Descending"
+        else:
+            direction = "Ascending"
+
+        if np.isnan(slowPeriod):
+            cls.printwarning("The data is not in DD mode, please turn DDmode off.")
+        else:
+            if "samplingPeriod" in rsk.schedules:
+                del rsk.schedules["samplingPeriod"]
+
+            rsk.schedules["mode"] = "ddsampling"
+            rsk.directional["directionalID"] = 1
+            rsk.directional["scheduleID"] = 1
+            rsk.directional["fastPeriod"] = fastPeriod
+            rsk.directional["slowPeriod"] = slowPeriod
+            rsk.directional["direction"] = direction
+
     return rsk  # type: ignore
 
 
