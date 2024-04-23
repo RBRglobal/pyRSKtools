@@ -928,15 +928,19 @@ def csv2rsk(
         if np.isnan(slowPeriod):
             cls.printwarning("The data is not in DD mode, please turn DDmode off.")
         else:
-            if "samplingPeriod" in rsk.schedules:
-                del rsk.schedules["samplingPeriod"]
+            del rsk.ContinuousInfo
 
-            rsk.schedules["mode"] = "ddsampling"
-            rsk.directional["directionalID"] = 1
-            rsk.directional["scheduleID"] = 1
-            rsk.directional["fastPeriod"] = fastPeriod
-            rsk.directional["slowPeriod"] = slowPeriod
-            rsk.directional["direction"] = direction
+            rsk.schedule = Schedule(
+                scheduleID=1,
+                instrumentID=rsk.instrument.instrumentID,
+                mode="ddsampling",
+            )
+            rsk.scheduleInfo = DirectionalInfo(
+                directionalID=1,
+                direction=direction,
+                fastPeriod=fastPeriod,
+                slowPeriod=slowPeriod,
+            )
 
     return rsk  # type: ignore
 
