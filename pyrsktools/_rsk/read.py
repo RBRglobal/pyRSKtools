@@ -11,6 +11,7 @@ import numpy.ma as ma
 import numpy.typing as npt
 import sys
 from enum import IntEnum
+from pathlib import Path
 import re
 
 # Module imports
@@ -839,7 +840,7 @@ def csv2rsk(
             loggerStatus=None,
             loggerTimeDrift=None,
             timeOfDownload=np.datetime64("now", "ms"),
-            name=fname,
+            name=Path(fname).stem,
             sampleSize=None,
         )
         rsk.epoch = Epoch(
