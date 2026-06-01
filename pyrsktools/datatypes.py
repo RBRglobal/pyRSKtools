@@ -6,6 +6,72 @@ import numpy as np
 import numpy.typing as npt
 from numpy import datetime64
 
+T = TypeVar("T")
+
+
+class ScheduleList(list, Generic[T]):
+    """List-like container that also supports lookup by schedule label.
+
+    Example:
+        ``rsk.schedules["s.CTD"]``
+    """
+
+    def __getitem__(self, key):  # type: ignore
+        if isinstance(key, str):
+            for item in self:
+                if item is not None and getattr(item, "label", None) == key:
+                    return item
+
+            labels = [
+                item.label for item in self if item is not None and getattr(item, "label", None)
+            ]
+            raise KeyError(
+                f"Schedule label {key!r} not found. Available labels: {', '.join(labels)}"
+            )
+
+        return super().__getitem__(key)
+
+
+def _available_schedule_labels(schedules: Collection) -> List[str]:
+    return [item.label for item in schedules if item is not None and getattr(item, "label", None)]
+
+
+class _ScheduleMappedList(list, Generic[T]):
+    """List-like container that resolves string keys through RSK schedule labels."""
+
+    def __init__(self, schedules: ScheduleList) -> None:
+        super().__init__()
+        self._schedules = schedules
+
+    def __getitem__(self, key):  # type: ignore
+        if isinstance(key, str):
+            for i, schedule in enumerate(self._schedules):
+                if schedule is not None and getattr(schedule, "label", None) == key:
+                    return super().__getitem__(i) if i < len(self) else None
+
+            labels = _available_schedule_labels(self._schedules)
+            raise KeyError(
+                f"Schedule label {key!r} not found. Available labels: {', '.join(labels)}"
+            )
+
+        return super().__getitem__(key)
+
+
+class ScheduleInfoList(_ScheduleMappedList[T]):
+    """List-like container that supports schedule-info lookup by schedule label.
+
+    Example:
+        ``rsk.scheduleInfos["s.CTD"]``
+    """
+
+
+class DataArrayList(_ScheduleMappedList[T]):
+    """List-like container that supports data-array lookup by schedule label.
+
+    Example:
+        ``rsk.dataArrays["s.CTD"]``
+    """
+
 
 @dataclass
 class Image:
@@ -151,24 +217,30 @@ class Channel:
         shortName (str): Defaults to None.
         longName (str): Defaults to None.
         unitsPlainText (str): Defaults to None.
+        longNamePlainText: (str): Defaults to None.
         isMeasured (int): Defaults to None.
         isDerived (int): Defaults to None.
         units (str): Defaults to None.
         label (str): Defaults to "".
         feModuleType (str): Defaults to "".
         feModuleVersion (int): Defaults to 0.
+        availableGains (str): Defaults to None.
+        channelOrder (int): Defaults to None.
     """
 
     channelID: int = None
     shortName: str = None
     longName: str = None
     unitsPlainText: str = None
+    longNamePlainText: str = None
     isMeasured: int = None
     isDerived: int = None
     units: str = None
     label: str = ""
     feModuleType: str = ""
     feModuleVersion: int = 0
+    availableGains: str = None
+    channelOrder: int = None
     # Private undocumented variable to cache the name that would need to be stored back into the DB
     _dbName: str = None
 
@@ -189,6 +261,15 @@ class Channel:
         tmp["isDerived"] = isDerived
 
         return Channel(**tmp)
+
+    @property
+    def _col_index(self) -> int:
+        """Column index for channelXX data columns.
+
+        Uses channelOrder from instrumentChannel when available,
+        falls back to channelID.
+        """
+        return self.channelOrder if self.channelOrder is not None else self.channelID
 
 
 @dataclass(frozen=True)
@@ -213,12 +294,14 @@ class Schedule:
         instrumentID (int): Defaults to None.
         mode (str): Defaults to None.
         gate (str): Defaults to None.
+        label (str): Defaults to None.
     """
 
     scheduleID: int = None
     instrumentID: int = None
     mode: str = None
     gate: str = None
+    label: str = None
 
 
 @dataclass(frozen=True)
@@ -397,7 +480,8 @@ class Calibration:
     """
     The c, x, and n attributes are dictionaries where each key maps
     the calibration coefficient number, e.g., 0, 2, 10, etc, to
-    its respective coefficient value.
+    its respective coefficient value. The offset and slope are customer
+    added offset and slope for Gen4 instruments.
 
     Taking the c attributes as an example, suppose we had calibration
     data with the ``c0``, ``c1``, and ``c3`` coefficients with values
@@ -421,6 +505,8 @@ class Calibration:
         c (Dict[int, np.floating]): Dictionary containing c coefficients. Defaults to None.
         x (Dict[int, np.floating]): Dictionary containing x coefficients. Defaults to None.
         n (Dict[int, np.integer]): Dictionary containing n coefficients. Defaults to None.
+        offset (np.floating): Defaults to None.
+        slope (np.floating): Defaults to None.
     """
 
     calibrationID: int = None
@@ -432,6 +518,8 @@ class Calibration:
     c: Dict[int, np.floating] = None
     x: Dict[int, np.floating] = None
     n: Dict[int, np.integer] = None
+    offset: np.floating = None
+    slope: np.floating = None
 
 
 @dataclass(frozen=True)

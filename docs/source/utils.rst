@@ -12,6 +12,11 @@ datetime2rsktime
 
 .. automethod:: pyrsktools.utils.datetime2rsktime
 
+renamelongname
+----------------------------
+
+.. automethod:: pyrsktools.utils.renamelongname
+
 formatchannelname
 ----------------------------
 

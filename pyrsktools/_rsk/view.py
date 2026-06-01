@@ -11,6 +11,8 @@ import matplotlib.dates as mdates
 from matplotlib.markers import MarkerStyle
 import gsw
 import cmocean
+import math
+import random
 
 # Module imports
 from pyrsktools.datatypes import *
@@ -21,7 +23,145 @@ if TYPE_CHECKING:
     from pyrsktools import RSK
 
 
+def _build_schedule_list(
+    self: "RSK",
+    schedules: Union[str, Collection[Union[str, Collection[str]]]],
+    n_channels: int,
+) -> List[Union[int, tuple]]:
+    """Build a per-channel schedule_list from a schedules parameter.
+
+    Args:
+        schedules: Controls which schedules to plot per channel.
+            - A single string ("all", "default", or a label): applies to all channels.
+            - A list matching the length of channels: each element applies to the
+              corresponding channel. Each element can be a string or a list of strings.
+
+    Examples:
+        schedules="all"                              → all schedules for every channel
+        schedules="s.CTD"                            → s.CTD for every channel
+        schedules=["s.CTD", ["s.ODO", "s.Wave"]]    → s.CTD for ch0, s.ODO+s.Wave for ch1
+
+    Returns:
+        List of length n_channels where each entry is -1 (all), a single int,
+        or a tuple of ints for getcombineddataset.
+    """
+    if isinstance(schedules, str):
+        # Single string applies to all channels
+        if schedules == "all":
+            return [-1] * n_channels
+        resolved_ids = self._resolve_schedules(schedules)
+        entry = resolved_ids[0] if len(resolved_ids) == 1 else tuple(resolved_ids)
+        return [entry] * n_channels
+
+    # List form: must match channel count for positional mapping
+    schedules_list = list(schedules)
+    if len(schedules_list) != n_channels:
+        raise ValueError(
+            f"When 'schedules' is a list, it must match the number of channels "
+            f"({n_channels}), got {len(schedules_list)}. "
+            f"Use a single string to apply the same schedule(s) to all channels."
+        )
+
+    result: List[Union[int, tuple]] = []
+    for s in schedules_list:
+        if isinstance(s, str):
+            if s == "all":
+                result.append(-1)
+            else:
+                ids = self._resolve_schedules(s)
+                result.append(ids[0] if len(ids) == 1 else tuple(ids))
+        else:
+            # Collection of labels for this channel
+            ids = self._resolve_schedules(s)
+            result.append(ids[0] if len(ids) == 1 else tuple(ids))
+
+    return result
+
+
 def _channelsubplots(
+    self: RSK,
+    data: npt.NDArray,
+    channelNames: List[str],
+    channelUnits: List[str],
+    prettyNames: List[str] = None,
+    schedule_list: List[Union[int, List[int], tuple[int, ...]]] = None,
+    show_legend: bool = False,  # toggle legend on and off
+) -> Tuple[plt.Figure, List[plt.Axes]]:
+    if not prettyNames:
+        prettyNames = channelNames
+    else:
+        assert len(channelNames) == len(prettyNames)
+
+    if schedule_list is None:
+        schedule_list = [-1] * len(channelNames)
+
+    assert len(schedule_list) == len(
+        channelNames
+    ), "schedule_list must match the length of channelNames"
+
+    # Check if 'scheduleId' is present in the dataset
+    has_scheduleId = isinstance(data, np.ndarray) and "scheduleId" in data.dtype.names
+
+    # Define line styles and a more distinguishable colormap (Set2)
+    line_styles = ["-", "--", "-.", ":", "-"]  # Up to 5 different line styles
+
+    fig, axes = plt.subplots(len(channelNames), 1, figsize=(8, len(channelNames) * 3))
+    axes = axes if hasattr(axes, "__len__") else [axes]
+
+    for i in range(len(channelNames)):
+        current_channel = channelNames[i]
+        current_schedule = schedule_list[i]
+
+        # Normalise current_schedule to a list for processing
+        if isinstance(current_schedule, int):
+            if current_schedule == -1:
+                current_schedule = (
+                    list(range(1, self.scheduleNumber + 1)) if has_scheduleId else [-1]
+                )
+            else:
+                current_schedule = [current_schedule]
+        elif isinstance(current_schedule, tuple):
+            current_schedule = list(current_schedule)
+
+        # Plot data for each schedule ID
+        if has_scheduleId:
+            for idx, schedule_id in enumerate(current_schedule):
+                mask = data["scheduleId"] == schedule_id
+                # Get the colour and line style
+                line_style = line_styles[idx % len(line_styles)]
+                axes[i].plot(
+                    data["timestamp"][mask],
+                    data[current_channel][mask],
+                    label=f"{prettyNames[i]} ({channelUnits[i]}) - Schedule {schedule_id}",
+                    linestyle=line_style,
+                    alpha=1,
+                )
+        else:
+            # If 'scheduleId' is not present, plot all data without filtering
+            axes[i].plot(
+                data["timestamp"],
+                data[current_channel],
+                label=f"{prettyNames[i]} ({channelUnits[i]})",
+                alpha=1,
+            )
+
+        axes[i].set_title(prettyNames[i])
+        axes[i].set_ylabel(channelUnits[i])
+        if show_legend:
+            axes[i].legend(
+                loc="upper left", bbox_to_anchor=(1, 1), fontsize="small"
+            )  # Place legend outside plot
+
+        # Invert y-axis if the channel contains 'depth'
+        if "depth" in current_channel:
+            axes[i].invert_yaxis()
+
+    plt.tight_layout()  # Adjust layout to avoid overlap
+
+    return fig, axes
+
+
+def _channelsubplotslegacy(
     data: npt.NDArray,
     channelNames: List[str],
     channelUnits: List[str],
@@ -84,17 +224,24 @@ def plotdata(
     profile: Optional[int] = None,
     direction: str = "down",
     showcast: bool = False,
+    schedules: Union[str, Collection[Union[str, Collection[str]]]] = "all",
+    showLegend: bool = False,
 ) -> Tuple[plt.Figure, List[plt.Axes]]:
     """Plot a time series of logger data.
 
     Args:
-        channels (Union[str, Collection[str]], optional): longName of channel(s) to plot, can be multiple in
-            a cell. Defaults to [] (plot all available channels).
+        channels (str | Collection[str], optional): longName of channel(s) to plot.
+            Defaults to [] (plot all available channels).
         profile (int, optional): profile number. Defaults to None (ignores profiles and plot as time series).
         direction (str, optional): cast direction of either "up" or "down". Defaults to "down".
         showcast (bool, optional): show cast direction when set as true. It is recommended to show the cast
             direction patch for time series data only. This argument will not work when pressure and sea
             pressure channels are not available. Defaults to False.
+        schedules: schedule(s) to include. ``"all"`` (default) includes all schedules for every channel.
+            A single label (e.g., ``"s.CTD"``) applies that schedule to every channel. A list matching the
+            number of channels provides per-channel control, where each element is a label or list of labels.
+            Use ``rsk.schedules`` to inspect available schedule labels.
+        showLegend (bool, optional): toggle the figure legend on and off. Defaults to False.
 
     Returns:
         Tuple[plt.Figure, List[plt.Axes]]: a two-element tuple containing the related figure and list of axes respectively.
@@ -105,28 +252,21 @@ def plotdata(
     plot one cast and direction at a time. If you want to compare many profiles, then use either :meth:`RSK.plotprofiles`
     or :meth:`RSK.mergeplots`.
 
-    The output tuple containing ``handles`` and ``axes`` are lists of chart line objects and axes which contain
-    the properties of each subplot.
-
-    The command below creates the plot below it:
+    Example:
 
     >>> with RSK("example.rsk") as rsk:
-    ... rsk.readdata()
-    ... fig, axes = rsk.plotdata(channels=["conductivity", "temperature", "dissolved_o2_saturation", "chlorophyll"])
-    ... plt.show()
+    ...     rsk.readdata()
+    ...     # Plot all channels from all schedules
+    ...     fig, axes = rsk.plotdata()
+    ...     # Plot specific channels from one schedule
+    ...     fig, axes = rsk.plotdata(channels=["conductivity", "temperature"], schedules="s.CTD")
+    ...     # Mix-and-match: conductivity from s.CTD, temperature from s.CTD + s.ODO
+    ...     fig, axes = rsk.plotdata(
+    ...         channels=["conductivity", "temperature"],
+    ...         schedules=["s.CTD", ["s.CTD", "s.ODO"]],
+    ...     )
 
-    .. figure:: /img/plotdata_1.png
-        :scale: 70%
-        :alt: first plot data plot
-
-        The figure above is the output of :meth:`RSK.plotdata`, where each subplot created
-        relates to the labels given to :obj:`RSK.data` columns and the :obj:`RSK.channels` attribute.
-
-
-    This method has an option to overlay cast detection events on top of the pressure time series.
-    This is particularly useful to ensure that the profile detection events correctly demarcate the profiles.
-
-    The command below plots a time series of pressure with cast detection events overlaid:
+    This method has an option to overlay cast detection events on top of the pressure time series:
 
     >>> fig, axes = rsk.plotdata(channels="pressure", showcast=True)
     ... plt.show()
@@ -139,16 +279,27 @@ def plotdata(
         with the pressure channel.
     """
     self.dataexistsorerror()
-    self.channelsexistorerror(channels)
 
     if direction not in ("up", "down"):
         raise ValueError(
             f"Invalid direction: {direction}. If trying to plot multiple casts or directions, see RSK.plotprofiles()."
         )
 
+    if isinstance(channels, str):
+        channels = [channels]
+
+    channelNames, channelUnits = self.getchannelnamesandunits(channels)
+    self.channelsexistorerror(channelNames)
+    prettyNames = []  # type: ignore
+
+    # Resolve schedules to IDs and build per-channel schedule_list
+    schedule_list = _build_schedule_list(self, schedules, len(channelNames))
+
+    data_to_plot = self.getcombineddataset(channelNames, schedule_list)
+
     profileRegions = None
     if not self.getregionsbytypes([RegionCast, RegionProfile]):
-        data = self.data
+        data = data_to_plot
     else:
         # List of tuples: (RegionCast, RegionCast, RegionProfile)
         profileRegions = self.getprofilesorerror()
@@ -157,41 +308,52 @@ def plotdata(
             if profile > len(profileRegions) - 1:
                 ValueError(f"Profile out of range: {profile}")
 
-            p = profileRegions[profile][2]  # Get the RegionProfile out of the 3-element tuple
-            data = self.data[
+            # Get the RegionCast matching the direction from the tuple (downcast, upcast, profile)
+            try:
+                matching_cast = next(
+                    cast for cast in profileRegions[profile][:] if direction in cast.label.lower()
+                )
+            except:
+                matching_cast = profileRegions[profile][2]
+            data = data_to_plot[
                 np.logical_and(
-                    self.data["timestamp"] >= p.tstamp1, self.data["timestamp"] <= p.tstamp2
+                    data_to_plot["timestamp"] >= matching_cast.tstamp1,
+                    data_to_plot["timestamp"] <= matching_cast.tstamp2,
                 )
             ]
             # Change profileRegions to contain only the one user-specified profile
             profileRegions = profileRegions[profile : profile + 1]
         else:
-            data = self.data
+            data = data_to_plot
 
-    channelNames, channelUnits = self.getchannelnamesandunits(channels)
-    prettyNames = self.getdbnamesfromlongnames(channelNames)
-
-    fig, axes = _channelsubplots(data, channelNames, channelUnits, prettyNames)
+    fig, axes = self._channelsubplots(
+        data, channelNames, channelUnits, prettyNames, schedule_list, showLegend
+    )
     assert len(axes) == len(channelNames)
 
     fig.subplots_adjust(left=0.08, bottom=0.08, right=0.95, top=0.93, hspace=1)
     if profile is not None:
-        fig.legend(
-            title=f"Profile number: {profile}\nCast direction: {direction}",
-            loc="center right",
-            borderaxespad=0.1,
-        )
+        if showLegend:
+            fig.legend(
+                title=f"Profile number: {profile}\nCast direction: {direction}",
+                loc="center right",
+                borderaxespad=0.1,
+            )
         fig.subplots_adjust(left=0.08, bottom=0.08, right=0.87, top=0.93, hspace=1)
 
     if showcast:
         if profileRegions:
             _addCastPatches(data, profileRegions, channelNames, axes)
-        fig.legend(
-            handles=[mpatches.Patch(fc="white", ec="black"), mpatches.Patch(fc="gray", ec="black")],
-            labels=["downcast", "upcast"],
-            loc="center right",
-            borderaxespad=0.1,
-        )
+        if showLegend:
+            fig.legend(
+                handles=[
+                    mpatches.Patch(fc="white", ec="black"),
+                    mpatches.Patch(fc="gray", ec="black"),
+                ],
+                labels=["downcast", "upcast"],
+                loc="center right",
+                borderaxespad=0.1,
+            )
         fig.subplots_adjust(left=0.08, bottom=0.08, right=0.87, top=0.93, hspace=1)
 
     return fig, axes
@@ -203,12 +365,15 @@ def plotprofiles(
     profiles: Union[int, Collection[int]] = [],
     direction: str = "both",
     reference: str = "sea_pressure",
+    referenceThreshold: Optional[float] = None,
+    schedules: Union[str, Collection[Union[str, Collection[str]]]] = "all",
+    showLegend: bool = False,
 ) -> Tuple[plt.Figure, List[plt.Axes]]:
     """Plot summaries of logger data as profiles.
 
     Args:
-        channels (Union[str, Collection[str]], optional): longName of channel(s) to plot, can be multiple in
-            a cell. Defaults to [] (all available channels).
+        channels (str | Collection[str], optional): longName of channel(s) to plot.
+            Defaults to [] (plot all available channels).
         profiles (Union[int, Collection[int]], optional): profile sequence(s). Defaults to [] (all profiles).
         direction (str, optional): cast direction: "up", "down", or "both". When choosing "both",
             downcasts are plotted with solid lines and upcasts are plotted with dashed lines.
@@ -216,40 +381,46 @@ def plotprofiles(
         reference (str, optional): Channel plotted on the y axis for each subplot.
             Options are "sea_pressure", "depth", or "pressure".
             Defaults to "sea_pressure".
+        referenceThreshold (float, optional): if given, only points where the reference channel
+            exceeds this value are plotted. Useful for excluding surface noise. Defaults to None (no filtering).
+        schedules: schedule(s) to include. ``"all"`` (default) includes all schedules for every channel.
+            A single label (e.g., ``"s.CTD"``) applies that schedule to every channel. A list matching the
+            number of channels provides per-channel control, where each element is a label or list of labels.
+            Use ``rsk.schedules`` to inspect available schedule labels.
+        showLegend (bool, optional): toggle the per-subplot legend on and off. Defaults to False.
 
     Returns:
         Tuple[plt.Figure, List[plt.Axes]]: a two-element tuple containing the related figure and list of axes respectively.
 
-    Generates a subplot for each ``channels`` versus selected reference, using the data elements in the :obj:`.RSK.data` field.
+    Generates a subplot for each ``channels`` versus selected reference.
     If no ``channels`` are specified, it will plot them all as individual subplots.
 
     When ``direction`` is set to 'both', downcasts are plotted with solid lines and upcasts are plotted with dashed lines.
 
-    The output ``handles`` is a vector of chart line objects containing the properties of each subplot.
-
-    The code below produced the plot below it:
+    Example:
 
     >>> with RSK("example.rsk") as rsk:
     ...    rsk.readdata()
     ...    rsk.deriveseapressure()
     ...    rsk.derivesalinity()
-    ...
+    ...    # Plot profiles for specific channels
     ...    fig, axes = rsk.plotprofiles(
     ...        channels=["conductivity", "temperature", "salinity"],
     ...        profiles=range(0, 3),
     ...        direction="down",
     ...    )
-    ...    plt.show()
-
-    .. figure:: /img/plotprofiles_1.png
-        :scale: 75%
-        :alt: plot profiles plot
-
-        The figure above is the profiles plotted using :meth:`RSK.plotprofiles`.
-        Selecting conductivity, temperature, and salinity channels facilitates comparison.
+    ...    # Plot from a specific schedule only
+    ...    fig, axes = rsk.plotprofiles(
+    ...        channels=["conductivity", "temperature"],
+    ...        schedules="s.CTD",
+    ...    )
+    ...    # Mix-and-match: conductivity from s.CTD, temperature from s.CTD + s.ODO
+    ...    fig, axes = rsk.plotprofiles(
+    ...        channels=["conductivity", "temperature"],
+    ...        schedules=["s.CTD", ["s.CTD", "s.ODO"]],
+    ...    )
     """
     self.dataexistsorerror()
-    self.channelsexistorerror(channels)
     self.channelsexistorerror(reference)
 
     if direction not in ("up", "down", "both"):
@@ -261,12 +432,33 @@ def plotprofiles(
             f"Invalid reference channel: {reference}. Must be one of: {', '.join(referenceChannels)}."
         )
 
+    if isinstance(channels, str):
+        channels = [channels]
+    channels_list = list(channels)
+
+    for channel in channels_list[:]:  # Use a copy of the list to avoid iteration issues
+        if channel == reference:
+            print(f"Channel '{channel}' is used as reference and will be ignored for plotting.")
+            channels_list.remove(channel)
+
+    # Resolve channel names: if empty, get all channels (excluding reference)
+    plot_channelNames, _ = self.getchannelnamesandunits(channels_list, exclude={reference})
+
+    # Build the full channel list for data query (plot channels + reference)
+    all_channelNames, _ = self.getchannelnamesandunits(plot_channelNames + [reference])
+    self.channelsexistorerror(all_channelNames)
+
+    # Build per-channel schedule_list for data channels, plus -1 for reference (always all schedules)
+    schedule_list = _build_schedule_list(self, schedules, len(plot_channelNames)) + [-1]
+
+    data_to_plot = self.getcombineddataset(all_channelNames, schedule_list)
+
     # If user gave "both", we need up and down separately so we can display
     # them differently on our plot. If "both", create a list of tuples
     # containing up and down profile indices, otherwise keep as a normal list.
     if direction == "both":
-        up = self.getprofilesindices(profiles, "up")
-        down = self.getprofilesindices(profiles, "down")
+        up = self._getprofilesindices_from_data(data_to_plot, profiles, "up")
+        down = self._getprofilesindices_from_data(data_to_plot, profiles, "down")
         if len(up) == len(down):
             profileIndices = [(up[i], down[i]) for i in range(len(up))]
         else:
@@ -275,9 +467,11 @@ def plotprofiles(
             profileIndices.append([lastprofile, []])  # type:ignore
 
     else:
-        profileIndices = self.getprofilesindices(profiles, direction)
+        profileIndices = self._getprofilesindices_from_data(data_to_plot, profiles, direction)
 
-    channelNames, channelUnits = self.getchannelnamesandunits(channels, exclude=referenceChannels)
+    channelNames, channelUnits = self.getchannelnamesandunits(
+        plot_channelNames, exclude={reference}
+    )
     if len(channelNames) == 0:
         raise ValueError(
             f"All channels to plot exist within the set of reference channels ({', '.join(referenceChannels)}). Try RSK.plotdata() instead."
@@ -286,40 +480,72 @@ def plotprofiles(
     prettyNames = self.getdbnamesfromlongnames(channelNames)
     formattedReference = self.getdbnamesfromlongnames(reference)[0]
 
-    Y = self.data[reference]
+    Y = data_to_plot[reference]
     refUnits = [c.units for c in self.channels if c.longName == reference][0]
 
-    fig, axes = plt.subplots(1, len(channelNames), figsize=(4.8, 6.8))
-    axes = axes if hasattr(axes, "__len__") else np.array([axes])
+    # Set a dynamic figure size to handle multiple subplots
+    rows = math.ceil(len(channelNames) / 2)  # Adjust rows based on the number of channels
+    cols = 2 if len(channelNames) > 1 else 1  # At least 1 column, but 2 for multiple channels
+    fig, axes = plt.subplots(rows, cols, figsize=(6 * cols, 5 * rows))  # Adjust size dynamically
+    axes = axes.flatten() if hasattr(axes, "__len__") else np.array([axes])
 
-    assert len(axes) == len(channelNames)
+    # Remove unused axes for cleaner output
+    for ax in axes[len(channelNames) :]:
+        ax.remove()
 
-    for i in range(len(channelNames)):
-        axes[i].set_title(prettyNames[i])
-        axes[i].set_xlabel(channelUnits[i])
-        axes[i].set_ylabel(f"{formattedReference} [{refUnits}]")
-        axes[i].invert_yaxis()
-        label = f"{prettyNames[i]} ({channelUnits[i]})"
+    # Plot data and adjust each subplot
+    for i, ax in enumerate(axes[: len(channelNames)]):
+        ax.set_title(prettyNames[i], fontsize=10, wrap=True)
+        ax.set_xlabel(channelUnits[i], fontsize=9)
+        ax.set_ylabel(f"{formattedReference} [{refUnits}]", fontsize=9)
+        ax.invert_yaxis()
 
-        for indices in profileIndices:
+        for idx, indices in enumerate(profileIndices):
+            profile_label = f"profile {idx}"
+
             if direction == "both":
-                upIndices = indices[0]
-                axes[i].plot(
-                    self.data[channelNames[i]][upIndices], Y[upIndices], linestyle="--", label=label
-                )
-                downIndices = indices[1]
-                axes[i].plot(
-                    self.data[channelNames[i]][downIndices],
-                    Y[downIndices],
-                    linestyle="-",
-                    label=label,
-                )
-            else:
-                axes[i].plot(self.data[channelNames[i]][indices], Y[indices], label=label)
+                upIndices = np.array(indices[0], dtype=int)  # Ensure integer type
+                downIndices = np.array(indices[1], dtype=int)  # Ensure integer type
 
-    # Increase spacing to avoid overlapping labels
-    fig.subplots_adjust(left=0.12, right=0.95, wspace=0.85)
-    return fig, axes
+                if referenceThreshold is not None:
+                    upIndices = upIndices[np.where(Y[upIndices] > referenceThreshold)[0]]
+                    downIndices = downIndices[np.where(Y[downIndices] > referenceThreshold)[0]]
+
+                ax.scatter(
+                    data_to_plot[channelNames[i]][upIndices],
+                    Y[upIndices],
+                    marker="^",
+                    s=10,
+                    label=f"{profile_label} up",
+                )
+                ax.scatter(
+                    data_to_plot[channelNames[i]][downIndices],
+                    Y[downIndices],
+                    marker="v",
+                    s=10,
+                    label=f"{profile_label} down",
+                )
+
+            else:
+                indices = np.array(indices, dtype=int)  # type: ignore
+                indices = (
+                    indices[np.where(Y[indices] > referenceThreshold)[0]]
+                    if referenceThreshold is not None
+                    else indices
+                )
+                ax.scatter(
+                    data_to_plot[channelNames[i]][indices], Y[indices], s=10, label=profile_label
+                )
+
+        if showLegend:
+            ax.legend(fontsize=8, loc="best")
+        ax.tick_params(axis="both", labelsize=8)
+
+    # Adjust layout to avoid overlap
+    fig.subplots_adjust(left=0.1, right=0.9, top=0.9, bottom=0.1, wspace=0.4, hspace=0.6)
+    fig.tight_layout(pad=2.0)  # Add padding around the figure
+
+    return fig, list(axes[: len(channelNames)])
 
 
 def _getcolormap(channelName: str) -> Colormap:
@@ -344,6 +570,7 @@ def images(
     showgap: bool = False,
     threshold: Optional[float] = None,
     image: Optional[Image] = None,
+    schedule: str = "default",
 ) -> Tuple[plt.Figure, List[plt.Axes]]:
     """Plot profiles in a 2D plot.
 
@@ -358,7 +585,11 @@ def images(
         threshold (float, optional): Time threshold in seconds to determine the maximum gap
             length shown on the plot. Any gap smaller than the threshold will not show.
             Defaults to None.
-        image: (Image, optional): optional pre-computed/customized image generated by :meth:`RSK.generate2D`. Defaults to None.
+        image: (Image, optional): optional pre-computed/customised image generated by :meth:`RSK.generate2D`. Defaults to None.
+        schedule (str, optional): schedule label to plot.
+            Defaults to "default", which selects the schedule with the most non-NaN
+            conductivity data, then temperature, and falls back to schedule 1 if neither
+            channel is present. This function operates on one schedule at a time.
 
     Returns:
         Tuple[plt.Figure, List[plt.Axes]]: a two-element tuple containing the related figure and list of axes respectively.
@@ -371,6 +602,8 @@ def images(
 
     >>> fig, axes = rsk.images(channels="chlorophyll", direction="up")
     ... plt.show()
+    ... # Plot a specific schedule
+    ... fig, axes = rsk.images(channels="temperature", schedule="s.CTD")
 
     .. figure:: /img/RSKimages_1.png
         :scale: 80%
@@ -379,8 +612,8 @@ def images(
         The cmocean toolbox (`link <https://matplotlib.org/cmocean/>`_)
         provides colormaps like the one used in the plot above. This one is designed to plot cholorophyll.
 
-    Users can customize the length of the time gaps over which the data are interpolated with the threshold input parameter.
-    This method calls :meth:`RSK.generate2D` to generate data for visualization unless the user provides one via the ``image`` argument.
+    Users can customise the length of the time gaps over which the data are interpolated with the threshold input parameter.
+    This method calls :meth:`RSK.generate2D` to generate data for visualisation unless the user provides one via the ``image`` argument.
     An :class:`.Image` instance contains x, y and data fields for users' convenience to render the plot as they like.
 
     Below are two examples of how to use the showgap parameter.
@@ -412,12 +645,19 @@ def images(
     if direction not in ("up", "down"):
         raise ValueError(f"Invalid direction: {direction}")
 
+    schedule_list = self._resolve_schedules(schedule)
+    if len(schedule_list) != 1:
+        raise ValueError(
+            "RSK.images() operates on one schedule at a time. "
+            "Use a single schedule label or 'default'."
+        )
+
     if image is not None:
         if not isinstance(image, Image):
             raise TypeError(f"Argument 'image' must be of type Image but got: {type(image)}")
         img = image
     else:
-        img = self.generate2D(channels, profiles, direction, reference)
+        img = self.generate2D(channels, profiles, direction, reference, schedule=schedule_list[0])
 
     fig, axes = plt.subplots(len(img.channelNames), 1)
     axes = axes if hasattr(axes, "__len__") else [axes]
@@ -501,24 +741,33 @@ def plotTS(
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "both",
     isopycnal: Union[int, Collection[int]] = 5,
+    schedules: Union[str, Collection[str]] = "all",
+    pressureThreshold: Optional[float] = -1000,
+    showLegend: bool = False,
 ) -> Tuple[plt.Figure, plt.Axes]:
-    """Plot a TS diagram in terms of Practical Salinity and Potential Temperature.
+    """Plot a TS diagram in terms of Practical Salinity and Conservative Temperature.
 
     Args:
         profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         isopycnal (Union[int, Collection[int]], optional): number of isopycnals to show on the plot, or
             a list containing desired isopycnals. Defaults to 5.
+        schedules (Union[str, Collection[str]], optional): schedule label(s) to plot.
+            Can be "all", a single label string, or a list of label strings.
+            Defaults to "all", which plots every available schedule.
+        pressureThreshold (float, optional): only points with sea pressure greater than this
+            value are plotted; useful for filtering out surface measurements. Defaults to -1000 (no filtering).
+        showLegend (bool, optional): toggle the figure legend on and off. Defaults to False.
 
     Returns:
-        Tuple[plt.Figure, plt.Axes]: a two-element tuple containing the related figure and axes of the plot.
+        Tuple[plt.Fig, plt.Axes]: a two-element tuple containing the related figure and axes of the plot.
 
-    Plots potential temperature as a function of Practical Salinity using 0 dbar as a reference.
+    Plots conservative temperature as a function of Practical Salinity using 0 dbar as a reference.
     Potential density anomaly contours are drawn automatically. :meth:`RSK.plotTS` requiresTEOS-10 GSW toolkit. If the data is stored as a time series,
-    then each point will be coloured according to the time and date it was taken. If the data is organized into profiles,
+    then each point will be coloured according to the time and date it was taken. If the data is organised into profiles,
     then each profile is plotted with a different colour.
 
-    NOTE: Absolute Salinity is computed internally because it is required for potential temperature and potential density.
+    NOTE: Absolute Salinity is computed internally because it is required for conservative temperature and potential density.
     Here it is assumed that the Absolute Salinity (SA) anomaly is zero so that SA = SR (Reference Salinity).
     This is probably the best approach in many coastal regions where the Absolute Salinity anomaly is not well known
     (see http://www.teos-10.org/pubs/TEOS-10_Primer.pdf).
@@ -533,55 +782,82 @@ def plotTS(
         :alt: plotTS plot
 
         The figure above is T-S diagram plotted using :meth:`RSK.plotTS`, where each downcast is plotted with a different colour.
-        :meth:`RSK.plotTS` outputs ``handles`` to the line objects so that users can customize the curves.
+        :meth:`RSK.plotTS` outputs ``handles`` to the line objects so that users can customise the curves.
     """
+    schedule_list = self._resolve_schedules(schedules)
+
     self.dataexistsorerror()
     self.channelsexistorerror([Salinity, Temperature])
-    if not self.channelexists(SeaPressure):
+    if not self.channelexists(SeaPressure) or self.channelallnan(SeaPressure):
         self.deriveseapressure()
 
     if direction not in ("up", "down", "both"):
         raise ValueError(f"Invalid direction: {direction}")
 
-    seaPressure = self.data[SeaPressure.longName]
-    salinity = self.data[Salinity.longName]
-    temperature = self.data[Temperature.longName]
-
-    profileIndices = {}
-    if direction == "both":
-        profileIndices["up"] = self.getprofilesindices(profiles, "up")
-        profileIndices["down"] = self.getprofilesindices(profiles, "down")
-        assert len(profileIndices["up"]) == len(profileIndices["down"])
-    else:
-        profileIndices[direction] = self.getprofilesindices(profiles, direction)
-
     fig, axes = plt.subplots(1, 1)
     markerStyle = MarkerStyle("o", "none")
 
     aSMin: Optional[float] = None
-    for direction, directionIndices in profileIndices.items():
-        for i, indices in enumerate(directionIndices):
-            seaPressure = self.data[SeaPressure.longName][indices]
-            salinity = self.data[Salinity.longName][indices]
-            temperature = self.data[Temperature.longName][indices]
+    for scheduleId in schedule_list:
+        # Get the target structured array
+        data = self.dataArrays[scheduleId - 1]
 
-            absoluteSalinity = gsw.SR_from_SP(salinity)  # assume delta SA = 0, SA ~= SR
-            conservativeTemperature = gsw.CT_from_t(absoluteSalinity, temperature, seaPressure)
+        if data is None:
+            raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
 
-            if aSMin is None:
-                aSMin = np.min(absoluteSalinity)
-                aSMax = np.max(absoluteSalinity)
-                cTMin = np.min(conservativeTemperature)
-                cTMax = np.max(conservativeTemperature)
-            else:
-                aSMin = min(aSMin, np.min(absoluteSalinity))
-                aSMax = max(aSMin, np.max(absoluteSalinity))
-                cTMin = min(cTMin, np.min(conservativeTemperature))
-                cTMax = max(cTMax, np.max(conservativeTemperature))
-
-            axes.scatter(
-                salinity, conservativeTemperature, marker=markerStyle, label=f"{direction}cast {i}"
+        profileIndices = {}
+        if direction == "both":
+            profileIndices["up"] = self.getprofilesindices(profiles, "up", schedule=scheduleId)
+            profileIndices["down"] = self.getprofilesindices(profiles, "down", schedule=scheduleId)
+            assert len(profileIndices["up"]) == len(profileIndices["down"])
+        else:
+            profileIndices[direction] = self.getprofilesindices(
+                profiles, direction, schedule=scheduleId
             )
+
+        for dir_key, directionIndices in profileIndices.items():
+            for i, indices in enumerate(directionIndices):
+                seaPressure = data[SeaPressure.longName][indices]
+                salinity = data[Salinity.longName][indices]
+                temperature = data[Temperature.longName][indices]
+
+                mask = (
+                    seaPressure > pressureThreshold
+                )  # Filter points where seaPressure > threshold
+
+                if np.any(mask):  # Only proceed if there are valid points
+                    salinity = salinity[mask]
+                    seaPressure = seaPressure[mask]
+                    temperature = temperature[mask]
+
+                    absoluteSalinity = gsw.SR_from_SP(salinity)  # assume delta SA = 0, SA ~= SR
+                    conservativeTemperature = gsw.CT_from_t(
+                        absoluteSalinity, temperature, seaPressure
+                    )
+
+                    if aSMin is None:
+                        aSMin = np.min(absoluteSalinity)
+                        aSMax = np.max(absoluteSalinity)
+                        cTMin = np.min(conservativeTemperature)
+                        cTMax = np.max(conservativeTemperature)
+                    else:
+                        aSMin = min(aSMin, np.min(absoluteSalinity))
+                        aSMax = max(aSMax, np.max(absoluteSalinity))
+                        cTMin = min(cTMin, np.min(conservativeTemperature))
+                        cTMax = max(cTMax, np.max(conservativeTemperature))
+
+                    schedule_label = (
+                        self.schedules[scheduleId - 1].label if len(schedule_list) > 1 else ""
+                    )
+                    cast_label = f"{dir_key}cast {i}" + (
+                        f" ({schedule_label})" if schedule_label else ""
+                    )
+                    axes.scatter(
+                        salinity,
+                        conservativeTemperature,
+                        marker=markerStyle,
+                        label=cast_label,
+                    )
 
     aSAxis = np.arange(aSMin - 0.2, aSMax + 0.2, (aSMax - aSMin) / 200)
     cTAxis = np.arange(cTMin - 0.2, cTMax + 0.2, (cTMax - cTMin) / 200)
@@ -599,7 +875,8 @@ def plotTS(
         alpha=0.5,
     )
     axes.clabel(contour, fontsize=9, inline=True)
-    axes.legend(loc="best", borderaxespad=0.1)
+    if showLegend:
+        axes.legend(loc="best", borderaxespad=0.1)
     axes.set_title(r"$\theta_0$-S Diagram")
     axes.set_xlabel("Practical Salinity")
     tUnits = [c.units for c in self.channels if c.longName == Temperature.longName][0]
@@ -651,7 +928,7 @@ def plotprocesseddata(
     # Pretty names for titles/labels
     prettyNames = self.getdbnamesfromlongnames(channelNames)
 
-    fig, axes = _channelsubplots(self.processedData, channelNames, channelUnits, prettyNames)
+    fig, axes = _channelsubplotslegacy(self.processedData, channelNames, channelUnits, prettyNames)
 
     assert len(axes) == len(channelNames)
 
@@ -661,8 +938,7 @@ def plotprocesseddata(
 
 
 def mergeplots(
-    plottuple1: Tuple[plt.Figure, List[plt.Axes]],
-    plottuple2: Tuple[plt.Figure, List[plt.Axes]],
+    plottuple1: Tuple[plt.Figure, List[plt.Axes]], plottuple2: Tuple[plt.Figure, List[plt.Axes]]
 ) -> Tuple[plt.Figure, List[plt.Axes]]:
     """Merge two plots via their associated figure and axes objects.
 
@@ -672,46 +948,79 @@ def mergeplots(
 
     Returns:
         Tuple[plt.Figure, List[plt.Axes]]: an updated figure and axes list relating to the merged plot
-
-    Expects two tuples, each of which contains a figure as its first tuple-element and a list of axes
-    as its second element. The lines from the first plot will be maintained (including their marker style and colour),
-    while the lines from the second will be merged onto the first plot with a solid marker style and random colour.
-
-    See :meth:`plotprocesseddata` for example usage.
     """
-    fig1, axes1 = plottuple1[0], plottuple1[1]
-    fig2, axes2 = plottuple2[0], plottuple2[1]
+    fig1, axes1 = plottuple1
+    _, axes2 = plottuple2
 
-    if len(axes1) != len(axes2):
-        raise ValueError(f"Len of axes1 ({len(axes1)}) must match len of axes2 ({len(axes2)}).")
+    # Ensure we're working with lists of axes
+    if not isinstance(axes1, list):
+        if isinstance(axes1, np.ndarray):  # type: ignore
+            axes1 = axes1.flatten().tolist()
+        else:
+            axes1 = [axes1]
 
-    plt.close(fig2)
+    if not isinstance(axes2, list):
+        if isinstance(axes2, np.ndarray):  # type: ignore
+            axes2 = axes2.flatten().tolist()
+        else:
+            axes2 = [axes2]
 
-    # If the user calls this method twice (e.g., to merge 3+ plots), the
-    # plot legend will be drawn more than once.
-    # Let's remove all legends except the misc. ones, e.g.,
-    # those that plot profile outlines.
+    # Process each subplot
+    for ax1, ax2 in zip(axes1, axes2):
+        # Ensure we're working with matplotlib Axes objects
+        if not isinstance(ax1, plt.Axes) or not isinstance(ax2, plt.Axes):
+            raise TypeError("Both inputs must contain matplotlib Axes objects")
 
-    fig1.legends = [
-        legend
-        for legend in fig1.legends
-        for text in legend.get_texts()
-        if text.get_text() in {"downcast", "upcast"}
-    ]
+        # Transfer lines from second plot to first plot
+        for line in ax2.get_lines():
+            x_data = line.get_xdata()
+            y_data = line.get_ydata()
 
-    for i in range(len(axes1)):
-        tmpAx = axes1[i]
-        for line in axes2[i].get_lines():
-            x = line.get_xdata()
-            y = line.get_ydata()
-            tmpAx.plot(x, y, c=np.random.random(3), label=line.get_label())
-            tmpAx.set_title(f"{axes1[i].get_title()} + {axes2[i].get_title()}")
-            tmpAx.set_ylabel(
-                ""
-            )  # Remove y label to avoid displaying two different y labels, instead we will display a legend (see below)
+            # Generate a random colour for the new line
+            color = np.random.rand(
+                3,
+            )
 
-        fig1.delaxes(axes1[i])
-        fig1.add_axes(tmpAx)
+            # Check if it's a scatter plot by looking at the line style
+            if line.get_linestyle() == "None":  # This indicates a scatter plot
+                ax1.scatter(x_data, y_data, color=color, label=line.get_label())
+            else:
+                ax1.plot(x_data, y_data, "-", color=color, label=line.get_label())
 
-    plt.legend()
-    return fig1, fig1.get_axes()
+        # Transfer scatter plots if any
+        for collection in ax2.collections:
+            offsets = collection.get_offsets()
+            if len(offsets) > 0:
+                x_data = offsets[:, 0]
+                y_data = offsets[:, 1]
+                color = np.random.rand(
+                    3,
+                )
+                ax1.scatter(x_data, y_data, color=color)
+
+        # Update limits if necessary
+        xlim2 = ax2.get_xlim()
+        ylim2 = ax2.get_ylim()
+
+        current_xlim = ax1.get_xlim()
+        current_ylim = ax1.get_ylim()
+
+        new_xlim = (min(current_xlim[0], xlim2[0]), max(current_xlim[1], xlim2[1]))
+        new_ylim = (min(current_ylim[0], ylim2[0]), max(current_ylim[1], ylim2[1]))
+
+        ax1.set_xlim(new_xlim)
+        ax1.set_ylim(new_ylim)
+
+        # Preserve/update title and labels
+        if ax2.get_title() and not ax1.get_title():
+            ax1.set_title(ax2.get_title())
+        if ax2.get_xlabel() and not ax1.get_xlabel():
+            ax1.set_xlabel(ax2.get_xlabel())
+        if ax2.get_ylabel() and not ax1.get_ylabel():
+            ax1.set_ylabel(ax2.get_ylabel())
+
+        # Update legend if present
+        if ax1.get_legend() or ax2.get_legend():
+            ax1.legend()
+
+    return fig1, axes1

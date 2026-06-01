@@ -101,21 +101,26 @@ class TestRead(unittest.TestCase):
                     self.assertIsNotNone(rsk.instrument.partNumber)
 
                 # Deployment
-                self.assertIsNotNone(rsk.deployment)
-                self.assertIsNotNone(rsk.deployment.deploymentID)
-                self.assertIsNotNone(rsk.deployment.instrumentID)
-                self.assertIsInstance(rsk.deployment.timeOfDownload, np.datetime64)
-                if rsk.dbInfo.type == "full":
-                    if semver2int(rsk.dbInfo.version) >= semver2int("2.16.0"):
-                        self.assertIsNotNone(rsk.deployment.dataStorage)
-                        self.assertIsNotNone(rsk.deployment.loggerInitialStatus)
+                if semver2int(rsk.dbInfo.version) < semver2int(
+                    "3.0.0"
+                ):  # Deployment table is discarded in new schema (v3.0.0 and later)
+                    self.assertIsNotNone(rsk.deployment)
+                    self.assertIsNotNone(rsk.deployment.deploymentID)
+                    self.assertIsNotNone(rsk.deployment.instrumentID)
+                    self.assertIsInstance(rsk.deployment.timeOfDownload, np.datetime64)
+                    if rsk.dbInfo.type == "full":
+                        if semver2int(rsk.dbInfo.version) >= semver2int("2.16.0"):
+                            self.assertIsNotNone(rsk.deployment.dataStorage)
+                            self.assertIsNotNone(rsk.deployment.loggerInitialStatus)
 
                 # Channels
                 self.assertIsNotNone(rsk.channels)
                 self.assertTrue(rsk.channels != [])
                 # Epoch
                 self.assertIsNotNone(rsk.epoch)
-                self.assertIsNotNone(rsk.epoch.deploymentID)
+                # Epoch table is discarded in new schema (v3.0.0 and later). startTime and endTime exist in dataset table.
+                if semver2int(rsk.dbInfo.version) < 3000000:
+                    self.assertIsNotNone(rsk.epoch.deploymentID)
                 self.assertIsInstance(rsk.epoch.startTime, np.datetime64)
                 self.assertIsInstance(rsk.epoch.endTime, np.datetime64)
                 # Schedule

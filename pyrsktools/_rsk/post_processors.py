@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # Standard/external imports
 from __future__ import annotations
-from optparse import Values
-from time import time
 from typing import *
+import warnings
 import numpy as np
 import numpy.typing as npt
 from numpy.lib import recfunctions as rfn
@@ -14,6 +13,7 @@ import gsw
 from pyrsktools.datatypes import *
 from pyrsktools.channels import *
 from pyrsktools import utils
+from pyrsktools.utils import semver2int
 
 if TYPE_CHECKING:
     from pyrsktools import RSK
@@ -25,15 +25,19 @@ def calculateCTlag(
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "both",
     windowLength: int = 21,
+    schedule: str = "default",
 ) -> List[float]:
     """Calculate a conductivity lag.
 
     Args:
         seapressureRange (Tuple[float, float], optional): limits of the sea_pressure range used to obtain the lag.
             Specify as a two-element tuple, [seapressureMin, seapressureMax]. Default is None ((0, max(seapressure))).
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to None (all available profiles)
+        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles)
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         windowLength (int, optional): length of the filter window used for the reference salinity. Defaults to 21.
+        schedule (str, optional): label of the schedule to use.
+            Defaults to "default", which selects the schedule containing both
+            Conductivity and Temperature with the most non-NaN data points.
 
     Returns:
         List[float]: optimal lag of conductivity for each profile.  These can serve as inputs into :meth:`.RSK.alignchannel`.
@@ -55,23 +59,40 @@ def calculateCTlag(
     >>> rsk.calculateCTlag(seapressureRange=[0, 1.0])
     ... # Optional arguments
     ... rsk.calculateCTlag(seapressureRange=[0, 1.0], profiles=1, direction="up", windowLength=23)
+    ... # process schedule 2
+    ... rsk.calculateCTlag(seapressureRange=[0, 1.0], schedule="wave")
     """
     self.dataexistsorerror()
     self.channelsexistorerror([Conductivity, Temperature, SeaPressure])
+    # For calculateCTlag, "default" means schedule with both Conductivity and Temperature
+    if schedule == "default":
+        scheduleId = self._resolve_default_schedule_ct()
+    else:
+        scheduleId = self._resolve_schedule(schedule)
+
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise AttributeError(f"dataArrays[{scheduleId - 1}] does not exist.")
 
     if direction not in {"up", "down", "both"}:
         raise ValueError(f"Invalid direction: {direction}")
 
-    if not self.scheduleInfo:
+    scheduleInfo = self.scheduleInfos[scheduleId - 1]
+    scheduleMode = self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
+
+    if not scheduleInfo:
         raise ValueError(
-            f"Method not available for RSKs with scheduling mode '{self.schedule.mode}'."
+            f"Method not available for RSKs with scheduling mode '{scheduleMode}' in schedule{scheduleId}."
         )
 
-    conductivity = self.data[Conductivity.longName]
-    temperature = self.data[Temperature.longName]
-    seaPressure = self.data[SeaPressure.longName]
+    conductivity = data[Conductivity.longName]
+    temperature = data[Temperature.longName]
+    seaPressure = data[SeaPressure.longName]
 
-    profileIndices = self.getprofilesindicessortedbycast(profiles=profiles, direction=direction)
+    profileIndices = self.getprofilesindicessortedbycast(
+        profiles=profiles, direction=direction, schedule=scheduleId
+    )
 
     lag = []
     for indices in profileIndices:
@@ -105,7 +126,7 @@ def calculateCTlag(
 
 
 def _checkLag(lag: npt.NDArray, castNumber: int, lagunits: str) -> npt.NDArray:
-    """Checks if the lag values are intergers and either:
+    """Checks if the lag values are integers and either:
     one for all profiles or one for each profiles.
     """
     if not np.equal(np.fix(lag), lag).all() and lagunits == "samples":
@@ -131,6 +152,7 @@ def alignchannel(
     direction: str = "both",
     shiftfill: str = "zeroorderhold",
     lagunits: str = "samples",
+    schedule: str = "default",
 ) -> None:
     """Align a channel using a specified lag.
 
@@ -140,12 +162,15 @@ def alignchannel(
             while a positive lag shifts the channel forward in time (later)
         profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to None (all available profiles)
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
-        shiftfill (str, optional): shift fill treatment of "zeroorderhold", "nan", or "mirror". Defaults to "zeroorderhold".
+        shiftfill (str, optional): shift fill treatment of "zeroorderhold", "union", "nan", or "mirror". Defaults to "zeroorderhold".
         lagunits (str, optional): lag units, either "samples" or "seconds". Defaults to "samples".
+        schedule (str, optional): label of the schedule this function should align. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Shifts a channel in time by an integer number of samples or seconds in time, specified by the argument lag.
     A negative lag shifts the channel backwards in time (earlier), while a positive lag shifts the channel forward in time (later).
-    Shifting a channel is most commonly used to align conductivity to temperature to minimize salinity spiking.
+    Shifting a channel is most commonly used to align conductivity to temperature to minimise salinity spiking.
     It could also be used to adjust for the time delay caused by sensors with relatively slow adjustment times (e.g., dissolved oxygen sensors).
 
     The shiftfill parameter describes what values will replace the shifted values. The default treatment is zeroorderhold,
@@ -159,7 +184,7 @@ def alignchannel(
 
     Example:
 
-    **Using RSKalignchannel to minimize salinity spiking:**
+    **Using alignchannel to minimise salinity spiking:**
 
     Salinity is derived with an empirical formula that requires measurements of conductivity, temperature, and pressure.
     The conductivity, temperature, and pressure sensors all have to be aligned in time and space to achieve salinity with the
@@ -168,6 +193,7 @@ def alignchannel(
     the spikes in the salinity time series, or the lag can be estimated by calculating the transit time for water to pass from the
     conductivity sensor to the thermistor. RSK.alignchannel() can then be used to shift the conductivity channel by the desired lag,
     and then salinity needs to be recalculated using RSK.derivesalinity().
+
 
     >>> with RSK("example.rsk") as rsk:
     ...    rsk.computeprofiles(profile=range(0,9), direction="down")
@@ -178,6 +204,10 @@ def alignchannel(
     ...    # 3. Shift conductivity channel from all downcasts with optimal lag calculated with calculateCTlag().
     ...    lag = rsk.calculateCTlag()
     ...    rsk.alignchannel(channel="conductivity", lag=lag)
+
+    Note that RSK.alignchannel only handles one schedule at a time, while most derive functions defaults to derive for all schedules.
+    So extra caution is needed when processing multi-schedule data and the best practice would be to specify the schedule label for every function
+    when handling a multi-schedule dataset.
     """
     if shiftfill not in {"zeroorderhold", "union", "nan", "mirror"}:
         raise ValueError(f"Invalid value for argument 'shiftfill': {shiftfill}")
@@ -190,24 +220,33 @@ def alignchannel(
 
     self.channelsexistorerror(channel)
     self.dataexistsorerror()
+    scheduleId = self._resolve_schedule(schedule)
 
     lag = utils.intoarray(lag)
 
-    profileIndices = self.getprofilesindicessortedbycast(profiles=profiles, direction=direction)
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+
+    profileIndices = self.getprofilesindicessortedbycast(
+        profiles=profiles, direction=direction, schedule=scheduleId
+    )
 
     castNumber = len(profileIndices)
 
     lags = _checkLag(lag, castNumber, lagunits)
 
     for i, indices in enumerate(profileIndices):
-        channelData = self.data[channel][indices]
+        channelData = data[channel][indices]
 
         if lagunits == "seconds":
             timeLag = float(lags[i])
 
-            # Use per-profile timestamps and duration
-            timestamps_all = self.data["timestamp"].astype("float64") / 1000
-            timestamps = timestamps_all[indices]
+            # Use per-profile timestamps and duration from the schedule-specific data
+            timestamps = data["timestamp"].astype("float64") / 1000
+            timestamps = timestamps[indices]
 
             profileTimeLength = float(timestamps[-1] - timestamps[0])
             if abs(timeLag) > profileTimeLength:
@@ -227,7 +266,7 @@ def alignchannel(
             leading_nans = first_valid
             trailing_nans = len(finite_mask) - 1 - last_valid
 
-            # Apply shiftfill behavior to edge NaNs for "seconds" path
+            # Apply shiftfill behaviour to edge NaNs for "seconds" path
             if shiftfill == "zeroorderhold":
                 if leading_nans > 0:
                     shiftChan[:leading_nans] = shiftChan[first_valid]
@@ -261,18 +300,21 @@ def alignchannel(
             prevIndices = indices
             if lags[i] > 0:
                 indices = indices[sampleLag - 1 : -1]
-                np.delete(self.data, np.setdiff1d(prevIndices, indices, assume_unique=True))
+                np.delete(data, np.setdiff1d(prevIndices, indices, assume_unique=True))
             elif lags[i] < 0:
                 indices = indices[0 : len(indices) + sampleLag]
-                np.delete(self.data, np.setdiff1d(prevIndices, indices, assume_unique=True))
+                np.delete(data, np.setdiff1d(prevIndices, indices, assume_unique=True))
 
-        self.data[channel][indices[:-1]] = channelShifted[
+        data[channel][indices[:-1]] = channelShifted[
             :-1
         ]  # skip the last point which is the start of the following cast
 
+    self.dataArrays[scheduleId - 1] = data
+
     self.appendlog(
-        f"Channel {channel} aligned using lag(s) {','.join(map(str, lags))} and shiftfill {shiftfill}"
+        f"Channel {channel} in schedule{scheduleId} aligned using lag(s) {','.join(map(str, lags))} and shiftfill {shiftfill}"
     )
+    self.sortdataid()
 
 
 def _setupbins(
@@ -358,17 +400,21 @@ def binaverage(
     binBy: str = "sea_pressure",
     binSize: Union[float, Collection[float]] = 1.0,
     boundary: Union[float, Collection[float]] = [],
+    schedule: str = "default",
 ) -> npt.NDArray:
     """Average the profile data by a quantized reference channel.
 
     Args:
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to None (all available profiles)
+        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles)
         direction (str, optional): cast direction of either "up" or "down". Defaults to "down".
         binBy (str, optional): reference channel that determines the samples in each bin, can be ``timestamp`` or any channel. Defaults to "sea_pressure".
         binSize (Union[float, Collection[float]], optional): size of bins in each regime. Defaults to 1.0,
             denoting 1 unit of binBy channel (e.g., 1 second when binBy is time).
         boundary (Union[float, Collection[float]], optional): first boundary crossed in the direction selected of each regime, in the same units as binBy.
             Must have len(boundary) == len(binSize) or one greater. Defaults to [] (entire range).
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Returns:
         npt.NDArray: amount of samples in each bin.
@@ -434,25 +480,35 @@ def binaverage(
     if binBy.lower().startswith("time"):
         binBy = "timestamp"
     self.channelsexistorerror([binBy])
+    scheduleId = self._resolve_schedule(schedule)
+
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
 
     if direction not in ("up", "down"):
         raise ValueError(f"Invalid direction: {direction}")
 
-    if not self.scheduleInfo:
+    scheduleInfo = self.scheduleInfos[scheduleId - 1]
+    scheduleMode = self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
+
+    if not scheduleInfo:
         raise ValueError(
-            f"Method not available for RSKs with scheduling mode '{self.schedule.mode}'."
+            f"Method not available for RSKs with scheduling mode '{scheduleMode}' in schedule{scheduleId}."
         )
 
     binSize = utils.intoarray(binSize)
     boundary = utils.intoarray(boundary)
 
     if not self.getregionsbytypes([RegionCast, RegionProfile]):
-        profileIndices = self.getdataseriesindices()
+        profileIndices = self.getdataseriesindices(schedule=scheduleId)
     else:
-        profileIndices = self.getprofilesindices(profiles, direction)
+        profileIndices = self.getprofilesindices(profiles, direction, schedule=scheduleId)
 
     maxlength = max([len(indices) for indices in profileIndices])
-    samplingPeriod = self.scheduleInfo.samplingperiod()
+    samplingPeriod = scheduleInfo.samplingperiod()
     numberOfProfiles = len(profileIndices)
 
     binByTime: bool = binBy == "timestamp"
@@ -464,27 +520,36 @@ def binaverage(
         binByCol = [i for i, name in enumerate(self.channelNames) if name == binBy][0]
 
     for i in range(numberOfProfiles):
-        ref = self.data[binBy][profileIndices[i]]
+        ref = data[binBy][profileIndices[i]]
         Y[0 : ref.size, i] = ref - ref[0] if binByTime else ref
 
     binArray, binCenter, boundary = _setupbins(
         Y, binSize, boundary, direction, binByTime, samplingPeriod
     )
 
-    timedeltas = self.data["timestamp"].astype("timedelta64[ms]")
-    dtype = self.data.dtype  # Cache the full dtype to recreate self.data again later
-    self.data = rfn.drop_fields(self.data, "timestamp")  # Drop to avoid errors during averaging
-    self.data = rfn.structured_to_unstructured(self.data)  # Turn into a 2-D NDArray
+    timedeltas = data["timestamp"].astype("timedelta64[ms]")
+    dtype = data.dtype  # Cache the full dtype to recreate self.data again later
+    # List of fields to drop
+    fields_to_drop = {"timestamp", "id", "datasetId", "scheduleId", "sampleIndex"}
+
+    # Filter out only the fields that exist in the structured array
+    existing_fields_to_drop = [field for field in fields_to_drop if field in data.dtype.names]
+
+    # Drop the existing fields
+    if existing_fields_to_drop:
+        data = rfn.drop_fields(data, existing_fields_to_drop)
+    data = rfn.structured_to_unstructured(data)  # Turn into a 2-D NDArray
     binnedSize = numberOfProfiles * (binArray.size - 1)
     samplesinbin = np.zeros(binnedSize, "uint32")
 
-    def datagenerator() -> Iterator[Tuple[Any, ...]]:
+    def datagenerator(data: npt.NDArray) -> Iterator[Tuple[Any, ...]]:
         k = 0
-        nullValues = np.full(self.data.shape[1], np.nan)
+        id_counter = 1  # Start ID from 1
+        nullValues = np.full(data.shape[1], np.nan)
 
         for i in np.arange(numberOfProfiles):
             pTimedeltas = timedeltas[profileIndices[i]]
-            pData = self.data[profileIndices[i]]
+            pData = data[profileIndices[i]]
 
             for j in np.arange(binArray.size - 1):
                 binIndices = _findbinindices(Y[:, i], binArray[j], binArray[j + 1])
@@ -495,15 +560,29 @@ def binaverage(
                     binnedValues = np.nanmean(pData[binIndices, :], axis=0)
                 else:
                     timestamp = pTimedeltas[0].astype("datetime64[ms]")
-                    binnedValues = nullValues
+                    binnedValues = nullValues.copy()  # Avoid modifying original `nullValues`
 
                 if not binByTime:
                     binnedValues[binByCol] = binCenter[j]
 
+                # Insert metadata fields at the yield step
+                if semver2int(self.dbInfo.version) >= semver2int("3.0.0"):
+                    binnedValues = np.insert(binnedValues, 0, id_counter)  # Add id
+                    binnedValues = np.insert(binnedValues, 1, 1)  # Add datasetId
+                    binnedValues = np.insert(binnedValues, 2, scheduleId)  # Add scheduleId
+                    binnedValues = np.insert(binnedValues, 3, id_counter)  # Add sampleIndex
+                    id_counter += 1  # Increment ID
+
                 yield (timestamp, *binnedValues)
                 k += 1
 
-    self.data = np.fromiter(datagenerator(), dtype, binnedSize)
+    # Channels not measured by this schedule are entirely NaN columns in the
+    # multi-schedule union dataArray. Their per-bin nanmean is a (correct) NaN
+    # but numpy emits "Mean of empty slice"; suppress just that warning here.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Mean of empty slice", category=RuntimeWarning)
+        data = np.fromiter(datagenerator(data), dtype, binnedSize)
+    self.dataArrays[scheduleId - 1] = data
 
     unit = (
         "timestamp"
@@ -511,8 +590,9 @@ def binaverage(
         else [ch.units for ch in self.channels if ch.longName == binBy][0]
     )
     self.appendlog(
-        f"Binned with respect to {binBy} using {boundary} boundaries with {binSize} {unit} bin size."
+        f"Binned with respect to {binBy} using {boundary} boundaries with {binSize} {unit} bin size in schedule{scheduleId}."
     )
+    # self.sortdataid()
 
     return samplesinbin
 
@@ -547,6 +627,7 @@ def correcthold(
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "both",
     action: str = "nan",
+    schedule: str = "default",
 ) -> dict:
     """Replace zero-order hold points with interpolated values or NaN.
 
@@ -558,6 +639,9 @@ def correcthold(
         action (str, optional): action to perform on a hold point. Given "nan", hold points are replaced with NaN.
             Another option is "interp", whereby hold points are replaced with values calculated by linearly
             interpolating from the neighbouring points. Defaults to "nan".
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Returns:
         dict: a reference dict with values giving the index of the corrected hold points; each returned key-value pair
@@ -593,8 +677,17 @@ def correcthold(
 
     self.dataexistsorerror()
     self.channelsexistorerror(channels)
+    scheduleId = self._resolve_schedule(schedule)
 
-    profileIndices = self.getprofilesindicessortedbycast(profiles=profiles, direction=direction)
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+
+    profileIndices = self.getprofilesindicessortedbycast(
+        profiles=profiles, direction=direction, schedule=scheduleId
+    )
 
     channelNames, _ = self.getchannelnamesandunits(channels)
 
@@ -604,20 +697,21 @@ def correcthold(
         pts = np.array([], dtype="int64")
         for indices in profileIndices:
             correctedChannelData, correctedIndices = _correcthold(
-                self.data[channelName][indices],
-                self.data["timestamp"][indices],
+                data[channelName][indices],
+                data["timestamp"][indices],
                 action,
             )
 
             if correctedIndices.size > 0:
-                self.data[channelName][indices[:-1]] = correctedChannelData[:-1]
+                data[channelName][indices[:-1]] = correctedChannelData[:-1]
                 pts = np.append(pts, np.array(indices, "int64")[correctedIndices])
 
         if pts.size > 0:
             holdpts[channelName] = pts
 
+    self.dataArrays[scheduleId - 1] = data
     self.appendlog(
-        f"Zero-order hold corrected for channel(s) {', '.join(channelNames)}. Hold points were treated with {action}."
+        f"Zero-order hold corrected for channel(s) {', '.join(channelNames)} in schedule{scheduleId}. Hold points were treated with {action}."
     )
     return holdpts
 
@@ -636,22 +730,33 @@ def _despike(
     index of the spikes.
     """
 
-    outArray = inArray
+    outArray = inArray.copy()
     refArray = utils.runmed(inArray, windowLength)
     dx = inArray - refArray
-    sd = dx.std(axis=0)  # to do need to exclu infinity in dx??
-    despikedIndices = np.flatnonzero(abs(dx) > (threshold * sd))
 
-    if action == "replace":
-        outArray[despikedIndices] = refArray[despikedIndices]
-    elif action == "nan":
-        outArray[despikedIndices] = np.nan
-    elif action == "interp":
-        good = np.flatnonzero(abs(dx) <= (threshold * sd))
-        time = time.astype("float64")
-        outArray[despikedIndices] = np.interp(time[despikedIndices], time[good], inArray[good])
-    else:
-        raise ValueError(f"Invalid action to perform on a spike: {action}")
+    # Use NaN-aware std to avoid sd becoming NaN when data contains gaps
+    sd = np.nanstd(dx)
+    if not np.isfinite(sd) or sd == 0:
+        # No variability or all-NaN residuals -> nothing to despike
+        return outArray, np.array([], dtype=np.int64)
+
+    # Identify spikes while ignoring NaNs in dx
+    finite_mask = np.isfinite(dx)
+    spike_mask = np.zeros(dx.shape, dtype=bool)
+    spike_mask[finite_mask] = np.abs(dx[finite_mask]) > (threshold * sd)
+    despikedIndices = np.flatnonzero(spike_mask)
+
+    if despikedIndices.size > 0:
+        if action == "replace":
+            outArray[despikedIndices] = refArray[despikedIndices]
+        elif action == "nan":
+            outArray[despikedIndices] = np.nan
+        elif action == "interp":
+            good = np.flatnonzero(~spike_mask & np.isfinite(inArray))
+            time = time.astype("float64")
+            outArray[despikedIndices] = np.interp(time[despikedIndices], time[good], inArray[good])
+        else:
+            raise ValueError(f"Invalid action to perform on a spike: {action}")
 
     return outArray, despikedIndices
 
@@ -664,6 +769,7 @@ def despike(
     threshold: int = 2,
     windowLength: int = 3,
     action: str = "nan",
+    schedule: str = "default",
 ) -> dict:
     """Despike a time series on a specified channel.
 
@@ -677,6 +783,9 @@ def despike(
             options are "replace", whereby spikes are replaced with the corresponding reference value, and "interp"
             whereby spikes are replaced with values calculated by linearly interpolating from the neighbouring points.
             Defaults to "nan".
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Returns:
         dict: dict with values giving the index of the spikes.
@@ -706,6 +815,13 @@ def despike(
 
     self.dataexistsorerror()
     self.channelsexistorerror(channels)
+    scheduleId = self._resolve_schedule(schedule)
+
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
 
     if action not in ("replace", "interp", "nan"):
         raise ValueError(f"Invalid action to perform on a spike: {action}")
@@ -716,9 +832,11 @@ def despike(
     channelNames, _ = self.getchannelnamesandunits(channels)
 
     if not self.getregionsbytypes([RegionCast, RegionProfile]):
-        dataIndices = self.getdataseriesindices()
+        dataIndices = self.getdataseriesindices(schedule=scheduleId)
     else:
-        dataIndices = self.getprofilesindicessortedbycast(profiles=profiles, direction=direction)
+        dataIndices = self.getprofilesindicessortedbycast(
+            profiles=profiles, direction=direction, schedule=scheduleId
+        )
 
     spikepts = {}
 
@@ -726,22 +844,23 @@ def despike(
         pts = np.array([], dtype="int64")
         for indices in dataIndices:
             despikedData, despikedIndices = _despike(
-                self.data[channelName][indices],
-                self.data["timestamp"][indices],
+                data[channelName][indices],
+                data["timestamp"][indices],
                 threshold,
                 windowLength,
                 action,
             )
 
             if despikedIndices.size > 0:
-                self.data[channelName][indices[:-1]] = despikedData[:-1]
+                data[channelName][indices[:-1]] = despikedData[:-1]
                 pts = np.append(pts, np.array(indices, "int64")[despikedIndices])
 
         if pts.size > 0:
             spikepts[channelName] = np.unique(pts)
 
+    self.dataArrays[scheduleId - 1] = data
     self.appendlog(
-        f"Despiked for channel(s) {', '.join(channelName)}. Spike points were treated with {action}."
+        f"Despiked for channel {channelName} in schedule{scheduleId}. Spike points were treated with {action}."
     )
 
     return spikepts
@@ -754,6 +873,7 @@ def smooth(
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "both",
     windowLength: int = 3,
+    schedule: str = "default",
 ) -> None:
     """Apply a low pass filter on the specified channel(s).
 
@@ -764,6 +884,9 @@ def smooth(
         profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         windowLength (int, optional): the total size of the filter window. Must be odd. Defaults to 3.
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Applies a low-pass filter to a specified channel or multiple channels with a running average or median.
     The sample being evaluated is always in the centre of the filtering window to avoid phase distortion.
@@ -786,7 +909,7 @@ def smooth(
         :scale: 50%
         :alt: first smooth plot
 
-        The effect of the various low-pass filters implemented by :meth:`RSKsmooth` on a step function.
+        The effect of the various low-pass filters implemented by :meth:`.RSK.smooth` on a step function.
         Note that in this case, the median filter leaves the original step signal unchanged.
 
     .. figure:: /img/RSKsmooth2.png
@@ -798,41 +921,51 @@ def smooth(
     self.dataexistsorerror()
     self.channelsexistorerror(channels)
     channelNames, _ = self.getchannelnamesandunits(channels)
+    scheduleId = self._resolve_schedule(schedule)
+
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
 
     if direction not in ("up", "down", "both"):
         raise ValueError(f"Invalid direction: {direction}")
 
     if not self.getregionsbytypes([RegionCast, RegionProfile]):
-        dataIndices = self.getdataseriesindices()
+        dataIndices = self.getdataseriesindices(schedule=scheduleId)
     else:
-        dataIndices = self.getprofilesindicessortedbycast(profiles=profiles, direction=direction)
+        dataIndices = self.getprofilesindicessortedbycast(
+            profiles=profiles, direction=direction, schedule=scheduleId
+        )
 
     for i in range(len(channelNames)):
         for indices in dataIndices:
-            lastValue = self.data[channelNames[i]][indices[-1]]
+            lastValue = data[channelNames[i]][indices[-1]]
             if filter == "boxcar":
-                self.data[channelNames[i]][indices] = utils.runavg(
-                    self.data[channelNames[i]][indices], windowLength
+                data[channelNames[i]][indices] = utils.runavg(
+                    data[channelNames[i]][indices], windowLength
                 )
                 if len(dataIndices) > 1:
-                    self.data[channelNames[i]][indices[-1]] = lastValue
+                    data[channelNames[i]][indices[-1]] = lastValue
             elif filter == "median":
-                self.data[channelNames[i]][indices] = utils.runmed(
-                    self.data[channelNames[i]][indices], windowLength
+                data[channelNames[i]][indices] = utils.runmed(
+                    data[channelNames[i]][indices], windowLength
                 )
                 if len(dataIndices) > 1:
-                    self.data[channelNames[i]][indices[-1]] = lastValue
+                    data[channelNames[i]][indices[-1]] = lastValue
             elif filter == "triangle":
-                self.data[channelNames[i]][indices] = utils.runtriang(
-                    self.data[channelNames[i]][indices], windowLength
+                data[channelNames[i]][indices] = utils.runtriang(
+                    data[channelNames[i]][indices], windowLength
                 )
                 if len(dataIndices) > 1:
-                    self.data[channelNames[i]][indices[-1]] = lastValue
+                    data[channelNames[i]][indices[-1]] = lastValue
             else:
                 raise ValueError(f"Invalid filter method name: {filter}")
 
+    self.dataArrays[scheduleId - 1] = data
     self.appendlog(
-        f"Smooth for channel(s) {', '.join(channelNames[i])} with the method of {filter}."
+        f"Smooth for channel(s) {', '.join(channelNames)} in schedule{scheduleId} with the method of {filter}."
     )
 
 
@@ -841,6 +974,7 @@ def removeloops(
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "both",
     threshold: float = 0.25,
+    schedule: str = "default",
 ) -> List[int]:
     """Remove data with a profiling rate less than a threshold and with reversed pressure (loops).
 
@@ -848,9 +982,12 @@ def removeloops(
         profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         threshold (float, optional): minimum speed at which the profile must be taken. Defaults to 0.25 m/s.
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Returns:
-        dict: dict with values giving the index of the samples that are flagged
+        List[int]: list giving the indices of the samples that are flagged
 
     Flags and replaces pressure reversals or profiling slowdowns with NaNs in the data
     field of this RSK instance and returns the index of these samples. Variations in profiling rate are caused by,
@@ -892,22 +1029,29 @@ def removeloops(
     self.channelsexistorerror([SeaPressure])
     self.channelsexistorerror([Depth])
     self.channelsexistorerror([Velocity])
+    scheduleId = self._resolve_schedule(schedule)
+
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
 
     if direction not in ("up", "down", "both"):
         raise ValueError(f"Invalid direction: {direction}")
 
     if not self.getregionsbytypes([RegionCast, RegionProfile]):
-        raise ValueError(
-            f"There is no profiles in .rsk file. RSKremoveloops only applies to profile data."
-        )
+        raise ValueError("No profiles in .rsk file. removeloops only applies to profile data.")
     else:
-        profileIndices = self.getprofilesindicessortedbycast(profiles=profiles, direction=direction)
+        profileIndices = self.getprofilesindicessortedbycast(
+            profiles=profiles, direction=direction, schedule=scheduleId
+        )
 
     flagIndices = np.array([], dtype="int64")
     for i, indices in enumerate(profileIndices):
         indices = np.array(indices)
-        depth = utils.runavg(self.data[Depth.longName][indices], 3, "nan")
-        velocity = self.data[Velocity.longName][indices]
+        depth = utils.runavg(data[Depth.longName][indices], 3, "nan")
+        velocity = data[Velocity.longName][indices]
         # acc = utils.calculatevelocity(Velocity, time) # a hidden argument
 
         if utils.getcastdirection(depth, "up"):
@@ -933,9 +1077,10 @@ def removeloops(
     flagChannels = [c for c in self.channelNames if c not in {"Depth", "Pressure", "Sea Pressure"}]
 
     for chan in flagChannels:
-        self.data[chan][flagIndices] = np.nan
+        data[chan][flagIndices] = np.nan
 
-    self.appendlog(f"Remove loops with the threshold of {threshold} m/s.")
+    self.dataArrays[scheduleId - 1] = data
+    self.appendlog(f"Remove loops with the threshold of {threshold} m/s. in schedule{scheduleId}")
 
     return list(flagIndices)
 
@@ -948,6 +1093,7 @@ def trim(
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "both",
     action: str = "nan",
+    schedule: str = "default",
 ) -> List[int]:
     """Remove or replace values that fall in a certain range.
 
@@ -964,6 +1110,9 @@ def trim(
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         action (str, optional): action to apply to the flagged values.
             Can be "nan", "remove", or "interp". Defaults to "nan".
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Returns:
         List[int]: a list containing the indices of the trimmed samples.
@@ -1001,6 +1150,13 @@ def trim(
 
     self.dataexistsorerror()
     self.channelsexistorerror(channels)
+    scheduleId = self._resolve_schedule(schedule)
+
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
 
     # If reference is time, ensure times are in ms format to match self.data timestamps
     if reference == "time":
@@ -1013,12 +1169,12 @@ def trim(
     if action == "remove" and channels != []:
         raise TypeError("Cannot specify channels with action 'remove'.")
 
-    profileIndices = self.getprofilesindices(profiles, direction)
+    profileIndices = self.getprofilesindices(profiles, direction, schedule=scheduleId)
 
     channelNames, _ = self.getchannelnamesandunits(channels)
 
     if action == "interp":
-        timestamp = self.data["timestamp"].astype("float64")
+        timestamp = data["timestamp"].astype("float64")
 
     trimmedIndices = set()
     for indices in profileIndices:
@@ -1026,9 +1182,9 @@ def trim(
         if reference == "index":
             refData = indices
         elif reference == "time":
-            refData = self.data["timestamp"][indices]
+            refData = data["timestamp"][indices]
         else:
-            refData = self.data[reference][indices]
+            refData = data[reference][indices]
 
         # Find indices
         trimIndices = indices[np.logical_and(refData >= range[0], refData <= range[1])]
@@ -1038,20 +1194,22 @@ def trim(
             if action == "interp":
                 if nonTrimIndices.size > 0:
                     for channelName in channelNames:
-                        self.data[channelName][trimIndices] = interp1d(
+                        data[channelName][trimIndices] = interp1d(
                             timestamp[nonTrimIndices],
-                            self.data[channelName][nonTrimIndices],
+                            data[channelName][nonTrimIndices],
                             bounds_error=False,
                         )(timestamp[trimIndices])
             else:
                 for channelName in channelNames:
-                    self.data[channelName][trimIndices] = np.nan
+                    data[channelName][trimIndices] = np.nan
 
             trimmedIndices.update(trimIndices.tolist())
 
     if action == "remove":
-        self.data = np.delete(self.data, np.array(list(trimmedIndices), dtype=int))
+        data = np.delete(data, np.array(list(trimmedIndices), dtype=int))
 
+    self.dataArrays[scheduleId - 1] = data
+    self.sortdataid()
     return list(trimmedIndices)
 
 
@@ -1084,17 +1242,21 @@ def correctTM(
     gamma: float = 1.0,
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "both",
+    schedule: str = "default",
 ) -> None:
     """Apply a thermal mass correction to conductivity using the model of Lueck and Picklo (1990).
 
-     Args:
+    Args:
         alpha (float):  volume-weighted magnitude of the initial fluid thermal anomaly.
         beta (float): inverse relaxation time of the adjustment.
         gamma (float, optional):  temperature coefficient of conductivity (dC/dT). Defaults to 1.0.
         profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
-    Applies the algorithm developed by Lueck and Picklo (1990) to minimize the effect of conductivity cell
+    Applies the algorithm developed by Lueck and Picklo (1990) to minimise the effect of conductivity cell
     thermal mass on measured conductivity. Conductivity cells exchange heat with the water as they travel through
     temperature gradients. The heat transfer changes the water temperature and hence the measured conductivity.
     This effect will impact the derived salinity and density in the form of sharp spikes and even a bias under certain conditions.
@@ -1112,23 +1274,35 @@ def correctTM(
 
     self.dataexistsorerror()
     self.channelsexistorerror([Temperature, Conductivity])
+    scheduleId = self._resolve_schedule(schedule)
 
-    fs = np.round(1 / self.scheduleInfo.samplingperiod())
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+
+    scheduleInfo = self.scheduleInfos[scheduleId - 1]
+    scheduleMode = self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
+
+    fs = np.round(1 / scheduleInfo.samplingperiod())
     a = 4 * fs / 2 * alpha / beta * 1 / (1 + 4 * fs / 2 / beta)
     b = 1 - 2 * a / alpha
 
-    timestamp = self.data["timestamp"]
-    temperature = self.data[Temperature.longName]
-    conductivity = self.data[Conductivity.longName]
+    timestamp = data["timestamp"]
+    temperature = data[Temperature.longName]
+    conductivity = data[Conductivity.longName]
 
-    profileIndices = self.getprofilesindicessortedbycast(profiles=profiles, direction=direction)
+    profileIndices = self.getprofilesindicessortedbycast(
+        profiles=profiles, direction=direction, schedule=scheduleId
+    )
 
     for indices in profileIndices:
         correction = _correctTM(temperature[indices], timestamp[indices], a, b, gamma)
         conductivity[indices[:-1]] += correction[:-1]
 
     self.appendlog(
-        f"Thermal mass correction applied to conductivity with alpha = {alpha}, beta = {beta} s^-1, and gamma = {gamma}."
+        f"Thermal mass correction applied to conductivity in schedule{scheduleId} with alpha = {alpha}, beta = {beta} s^-1, and gamma = {gamma}."
     )
 
 
@@ -1164,6 +1338,7 @@ def correcttau(
     tauSmooth: int = 0,
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "both",
+    schedule: str = "default",
 ) -> None:
     """Apply tau correction and smoothing (optional) algorithm from Fozdar et al. (1985).
 
@@ -1173,6 +1348,9 @@ def correcttau(
         tauSmooth (int, optional): smoothing time scale in seconds. Defaults to 0.
         profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Sensors require a finite time to reach equilibrium with the ambient environment under variable conditions.
     The adjustment process alters both the magnitude and phase of the true signal.
@@ -1224,23 +1402,36 @@ def correcttau(
 
     self.dataexistsorerror()
     self.channelsexistorerror([channel])
+    scheduleId = self._resolve_schedule(schedule)
 
-    timestamp = self.data["timestamp"]
-    channelData = self.data[channel]
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
 
-    profileIndices = self.getprofilesindicessortedbycast(profiles=profiles, direction=direction)
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
 
-    dt = self.scheduleInfo.samplingperiod()
+    scheduleInfo = self.scheduleInfos[scheduleId - 1]
+    scheduleMode = self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
+
+    timestamp = data["timestamp"]
+    channelData = data[channel]
+
+    profileIndices = self.getprofilesindicessortedbycast(
+        profiles=profiles, direction=direction, schedule=scheduleId
+    )
+
+    dt = scheduleInfo.samplingperiod()
     with np.errstate(divide="ignore"):
         r = np.exp(np.true_divide(-dt, tauResponse))
         s = np.exp(np.true_divide(-dt, tauSmooth))
 
     for i, indices in enumerate(profileIndices):
-        lastValue = self.data[channel][indices[-1]]
+        lastValue = data[channel][indices[-1]]
 
-        self.data[channel][indices] = _correcttau(channelData[indices], timestamp[indices], r, s)
-        self.data[channel][indices[-1]] = lastValue
+        data[channel][indices] = _correcttau(channelData[indices], timestamp[indices], r, s)
+        data[channel][indices[-1]] = lastValue
 
+    self.dataArrays[scheduleId - 1] = data
     self.appendlog(
         f"Channel {channel} tau-corrected using tau response time of {tauResponse} sec and tau smooth time of {tauSmooth}."
     )
@@ -1252,6 +1443,7 @@ def generate2D(
     profiles: Optional[Union[int, Collection[int]]] = [],
     direction: str = "down",
     reference: str = "sea_pressure",
+    schedule: str = "default",
 ) -> Image:
     """Generate data for 2D plot by RSK.images().
 
@@ -1260,11 +1452,14 @@ def generate2D(
         profiles (Union[int, Collection[int]] , optional): profile numbers to use. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up" or "down". Defaults to "down".
         reference (str, optional): channel that will be used as y dimension. Defaults to "sea_pressure".
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
 
     Arranges a series of profiles from selected channels into in a 3D matrix.
     The matrix has dimensions MxNxP, where M is the number of depth or pressure levels, N is the number of profiles,
-    and P is the number of channels. Arranged in this way, the matrices are useful for analysis and for 2D visualization
-    (:meth:`RSK.images()` uses :meth:`RSK.generate2D()`). It may be particularly useful for users wishing to visualize multidimensional
+    and P is the number of channels. Arranged in this way, the matrices are useful for analysis and for 2D visualisation
+    (:meth:`RSK.images()` uses :meth:`RSK.generate2D()`). It may be particularly useful for users wishing to visualise multidimensional
     data without using :meth:`RSK.images()`. Each profile must be placed on a common reference grid before using this method (see :meth:`RSK.binaverage()`).
 
     Example:
@@ -1274,6 +1469,7 @@ def generate2D(
     self.dataexistsorerror()
     self.channelsexistorerror(channels)
     self.channelsexistorerror(reference)
+    scheduleId = self._resolve_schedule(schedule)
 
     if direction not in ("up", "down"):
         raise ValueError(f"Invalid direction: {direction}")
@@ -1281,13 +1477,19 @@ def generate2D(
     referenceChannels = {reference, SeaPressure.longName, Pressure.longName, Depth.longName}
     channelNames, channelUnits = self.getchannelnamesandunits(channels, exclude=referenceChannels)
 
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+
     if len(channelNames) == 0:
         raise ValueError(
             f"All channels to plot exist within the set of reference channels ({', '.join(referenceChannels)})."
         )
 
-    profileIndices = self.getprofilesindices(profiles, direction)
-    Y = self.data[reference]
+    profileIndices = self.getprofilesindices(profiles, direction, schedule=scheduleId)
+    Y = data[reference]
 
     for i in range(len(profileIndices) - 1):
         if Y[profileIndices[i]].size == Y[profileIndices[i + 1]].size:
@@ -1300,7 +1502,7 @@ def generate2D(
 
     image = Image(
         x=np.fromiter(
-            (np.min(self.data["timestamp"][indices]) for indices in profileIndices),
+            (np.min(data["timestamp"][indices]) for indices in profileIndices),
             "datetime64[ms]",
             len(profileIndices),
         ),
@@ -1317,7 +1519,7 @@ def generate2D(
     for i, channelName in enumerate(image.channelNames):
         binValues = np.full((binCenter.size, len(profileIndices)), np.nan)
         for j, indices in enumerate(profileIndices):
-            binValues[:, j] = self.data[channelName][indices]
+            binValues[:, j] = data[channelName][indices]
         image.data[:, :, i] = binValues
 
     return image
@@ -1331,7 +1533,9 @@ def centrebursttimestamp(self: RSK) -> None:
     of each burst period; the sample is the average of the values during the corresponding burst.
     For users' convenience, this method modifies the timestamp from the beginning of each burst to the middle of it.
 
-    **NOTE**: This method examines if the rsk file contains ``burstData`` field, if not, it will not proceed.
+    This method automatically detects all burst schedules and applies the correction to each one.
+
+    **NOTE**: This method operates on BURST schedules, which it detects automatically. For each burst schedule, it raises a TypeError if that schedule's info is not wave/burst info.
 
     .. figure:: /img/RSKcentrebursttimestamp.png
         :scale: 30%
@@ -1347,12 +1551,37 @@ def centrebursttimestamp(self: RSK) -> None:
     """
     self.dataexistsorerror()
 
-    if not isinstance(self.scheduleInfo, WaveInfo):
-        raise TypeError(f"This method only applies to wave data.")
+    # Auto-detect burst schedules
+    burst_schedules = [
+        i + 1
+        for i, s in enumerate(self.schedules)
+        if s is not None and s.mode is not None and s.mode.upper() == "BURST"
+    ]
+    # If no burst schedules found, fall back to old behaviour for backward compat
+    if not burst_schedules:
+        burst_schedules = [1]  # default to schedule 1 for old schema
 
-    dt = (self.scheduleInfo.samplingCount / 2) * self.scheduleInfo.samplingperiod()
-    self.data["timestamp"] = (self.data["timestamp"].astype("float64") + (dt * 1000)).astype(
-        "datetime64[ms]"
-    )
+    for scheduleId in burst_schedules:
+        # Get the target structured array
+        data = self.dataArrays[scheduleId - 1]
 
-    self.appendlog(f"Timestamp for wave data centered/shifted by {dt} seconds.")
+        if data is None:
+            raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+
+        scheduleInfo = self.scheduleInfos[scheduleId - 1]
+        scheduleMode = (
+            self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
+        )
+
+        if not isinstance(scheduleInfo, WaveInfo):
+            raise TypeError(f"This method only applies to wave data.")
+
+        dt = (scheduleInfo.samplingCount / 2) * scheduleInfo.samplingperiod()
+        data["timestamp"] = (data["timestamp"].astype("float64") + (dt * 1000)).astype(
+            "datetime64[ms]"
+        )
+
+        self.dataArrays[scheduleId - 1] = data
+        self.appendlog(
+            f"Timestamp for wave data in schedule{scheduleId} centred/shifted by {dt} seconds."
+        )

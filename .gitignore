@@ -11,11 +11,15 @@ __pycache__/
 *.so
 *~
 *.rsk
+*.csv
 rsks/
 playground/
 /run.py
 !sample.rsk
+!sampleV300.rsk
+!sample_multi_schedule.rsk
 *.ipynb
+!pyRSKtools_demo.ipynb
 demo/
 pre-test/
 
@@ -23,3 +27,11 @@ pre-test/
 .tox
 .cache
 .DS_Store
+.venv
+
+# local agent / tooling scratch — not part of the repo
+/GUI/
+/output/
+/docs/plans/
+/docs/superpowers/
+CLAUDE.md

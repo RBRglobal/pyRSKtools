@@ -13,11 +13,12 @@ import sys
 from enum import IntEnum
 from pathlib import Path
 import re
+from dataclasses import replace
 
 # Module imports
 from pyrsktools.readers import load_reader, RSKEPDesktopReader
 from pyrsktools.datatypes import *
-from pyrsktools.utils import rsktime2datetime, formatchannelname
+from pyrsktools.utils import rsktime2datetime, formatchannelname, datetime2rsktime
 from pyrsktools.channels import *
 
 if TYPE_CHECKING:
@@ -52,14 +53,42 @@ def open(self: RSK) -> None:
     self._db = sqlite3.connect(f"file:{self.filename}?mode=ro", uri=True)
     # Get the correct reader for the current RSK type/version
     self.dbInfo, self._reader = load_reader(self._db)
+    # Get the number of schedules for 3.0.0+ schema
+    if "RSKv300Reader" in str(self._reader) or "RSKv320Reader" in str(self._reader):
+        cursor = self._db.cursor()
+        cursor.execute("SELECT COUNT(*) FROM schedule")
+        count = cursor.fetchone()[0]
+        cursor.close()
+        self.scheduleNumber = count
     # Load appropriate data attributes.
     # These are typically referred to as the "metadata" of an RSK.
     self.instrument = self._reader.instrument()
     self.deployment = self._reader.deployment()
-    self.channels = self._reader.channels()
+    # Fix null queries in 3.0.0 schema
+    channels = self._reader.channels()
+    correct_channels: List[Channel] = []
+    for i, channel in enumerate(channels):
+        # Use `replace` to create a new instance with modified values
+        updated_channel = replace(
+            channel,
+            feModuleType="" if channel.feModuleType is None else channel.feModuleType,
+            feModuleVersion=0 if channel.feModuleVersion is None else channel.feModuleVersion,
+        )
+        correct_channels.append(updated_channel)
+    self.channels = correct_channels
     self.epoch = self._reader.epoch()
-    self.schedule = self._reader.schedule()
-    self.scheduleInfo = self._reader.scheduleInfo(self.schedule)
+    self.schedules.clear()
+    self.scheduleInfos.clear()
+    if self.scheduleNumber > 1:
+        for i in range(1, self.scheduleNumber + 1):
+            schedule = self._reader.schedule(i)  # type: ignore
+            scheduleInfo = self._reader.scheduleInfo(schedule)
+            self.schedules.append(schedule)
+            self.scheduleInfos.append(scheduleInfo)
+    else:
+        schedule = self._reader.schedule()
+        self.schedules.append(schedule)
+        self.scheduleInfos.append(self._reader.scheduleInfo(schedule))
     self.calibrations = self._reader.calibrations()
     self.power = self._reader.power()
     self.parameters = self._reader.parameters()
@@ -71,7 +100,8 @@ def open(self: RSK) -> None:
     self.instrumentSensors = self._reader.instrumentSensors()
     self.diagnosticsChannels = self._reader.diagnosticsChannels()
     self.diagnosticsData = self._reader.diagnosticsData()
-    self.geoData = self._reader.geoData()
+    if "RSKv300Reader" not in str(self._reader):
+        self.geoData = self._reader.geoData()
 
     isCoda = "RBRcoda" in self.instrument.model
     isBPR = "RBRquartz" in self.instrument.model
@@ -132,7 +162,7 @@ def readdata(
     If :obj:`RSK.data` already contains data, the newly queried data replaces anything in :obj:`RSK.data`.
 
     If you would like to read in only a subsection of the database, the ``t1`` and ``t2`` arguments can be used
-    to enter start and end times in the form of a NumPY datetime64 object.
+    to enter start and end times in the form of a NumPy datetime64 object.
 
     Example:
 
@@ -152,7 +182,12 @@ def readdata(
     if t2 <= t1:
         raise ValueError("The end time (t2) must be greater (later) than the start time (t1).")
 
-    self.data = self._reader.data(self.channels, t1, t2)
+    self.dataArrays.clear()
+    if self.scheduleNumber > 1:
+        for i in range(1, self.scheduleNumber + 1):
+            self.dataArrays.append(self._reader.data(self.channels, t1, t2, i))
+    else:
+        self.dataArrays.append(self._reader.data(self.channels, t1, t2))
 
 
 class EventType(IntEnum):
@@ -259,13 +294,19 @@ def _detectprofiles(
 
 
 def computeprofiles(
-    self: RSK, pressureThreshold: float = 3.0, conductivityThreshold: float = 0.05
+    self: RSK,
+    pressureThreshold: float = 3.0,
+    conductivityThreshold: float = 0.05,
+    schedule: str = "default",
 ) -> None:
     """Compute profiles in a time series using pressure and conductivity data (if it exists).
 
     Args:
         pressureThreshold (float, optional): pressure threshold. Defaults to 3.0.
         conductivityThreshold (float, optional): conductivity threshold. Defaults to 0.05.
+        schedule (str, optional): which schedule to use for computing profiles.
+            Defaults to "default", which selects the schedule with the most non-NaN pressure data,
+            then sea pressure, and falls back to schedule 1 if neither channel is present.
 
     Detects profiles using the pressure channel in the RSK and populates :obj:`RSK.regions`
     with the produced metadata.
@@ -286,6 +327,8 @@ def computeprofiles(
     >>> rsk.computeprofiles()
     ... # Optional arguments
     ... rsk.computeprofiles(pressureThreshold=5.0, conductivityThreshold=0.06)
+    ... # To specify a schedule
+    ... rsk.computeprofiles(schedule="s.CTD")
 
     This next example illustrates how to use this method in combination with :func:`RSK.getprofilesindices`
     to parse a time series of data into individual upcasts and downcasts.
@@ -308,7 +351,11 @@ def computeprofiles(
     """
     self.dataexistsorerror()
 
-    data = self.data
+    if schedule == "default":
+        scheduleId = self._resolve_default_schedule_pressure()
+    else:
+        scheduleId = self._resolve_schedule(schedule)
+    data = self.dataArrays[scheduleId - 1]
 
     timestamp = data["timestamp"]
     if Pressure.longName in data.dtype.names:
@@ -419,7 +466,7 @@ def computeprofiles(
     regions = []
     # Populate regions derived from our calculated profiles
     for n in range(profilesMin):
-        nprofile = n * 3 - 2
+        nprofile = 1 + 3 * n
 
         profileRegion = RegionProfile(
             datasetID=1,
@@ -493,13 +540,19 @@ def computeprofiles(
 
 
 def getprofilesindices(
-    self: RSK, profiles: Union[int, Collection[int]] = [], direction: str = "both"
+    self: RSK,
+    profiles: Union[int, Collection[int]] = [],
+    direction: str = "both",
+    schedule: str = "default",
 ) -> List[List[int]]:
     """Get a list of indices for each profile or cast direction used to index into :obj:`RSK.data`.
 
     Args:
         profiles (Union[int, Collection[int]], optional): profile number(s) to select. Defaults to [] (all profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
+        schedule (str, optional): which schedule to use. Defaults to "default", which selects the
+            schedule with the most non-NaN conductivity data, then temperature, and falls back to
+            schedule 1 if neither channel is present.
 
     Returns:
         List[List[int]]: a list of profile/cast indices; each element in the returned list is a list
@@ -513,6 +566,25 @@ def getprofilesindices(
     >>> profileIndices = rsk.getprofilesindices()
     ... upcastIndices = rsk.getprofilesindices(direction="up")
     ... firstDowncastIndices = rsk.getprofilesindices(profiles=1, direction="down")
+    ... # To get indices for a specific schedule
+    ... profileIndices = rsk.getprofilesindices(schedule="s.CTD")
+    """
+    scheduleId = self._resolve_schedule(schedule)
+    data = self.dataArrays[scheduleId - 1]
+    return _getprofilesindices_from_data(self, data, profiles, direction)
+
+
+def _getprofilesindices_from_data(
+    self: RSK,
+    data: npt.NDArray,
+    profiles: Union[int, Collection[int]] = [],
+    direction: str = "both",
+) -> List[List[int]]:
+    """Internal: compute profile indices against a caller-supplied data array.
+
+    Used by :meth:`RSK.plotprofiles` to resolve profile boundaries against a
+    cross-schedule combined dataset. End users should call
+    :meth:`RSK.getprofilesindices` instead.
     """
     if profiles is None:
         raise TypeError("Type of 'None' invalid. Use an empty list ([]) to select all profiles.")
@@ -522,7 +594,7 @@ def getprofilesindices(
             "No profile regions in the current RSK instance. Please see rsk.computeprofiles()."
         )
 
-    if self.data.size == 0:
+    if data.size == 0:
         raise ValueError("No data in the current RSK instance")
 
     profileRegions = self.getprofilesorerror(profiles)
@@ -554,8 +626,8 @@ def getprofilesindices(
             firstCast, secondCast = [0, 1] if p[0].tstamp1 < p[1].tstamp1 else [1, 0]
             indices = np.flatnonzero(
                 np.logical_and(
-                    self.data["timestamp"] >= p[firstCast].tstamp1,
-                    self.data["timestamp"] <= p[firstCast].tstamp2,
+                    data["timestamp"] >= p[firstCast].tstamp1,
+                    data["timestamp"] <= p[firstCast].tstamp2,
                 )
             )
             indices = np.concatenate(
@@ -563,8 +635,8 @@ def getprofilesindices(
                     indices,
                     np.flatnonzero(
                         np.logical_and(
-                            self.data["timestamp"] >= p[secondCast].tstamp1,
-                            self.data["timestamp"] <= p[secondCast].tstamp2,
+                            data["timestamp"] >= p[secondCast].tstamp1,
+                            data["timestamp"] <= p[secondCast].tstamp2,
                         )
                     ),
                 )
@@ -572,8 +644,8 @@ def getprofilesindices(
         else:
             indices = np.flatnonzero(
                 np.logical_and(
-                    self.data["timestamp"] >= p[regionIndex].tstamp1,
-                    self.data["timestamp"] <= p[regionIndex].tstamp2,
+                    data["timestamp"] >= p[regionIndex].tstamp1,
+                    data["timestamp"] <= p[regionIndex].tstamp2,
                 )
             )
 
@@ -591,8 +663,8 @@ def getprofilesindices(
         ):
             indices = np.flatnonzero(
                 np.logical_and(
-                    self.data["timestamp"] >= p[0].tstamp1,
-                    self.data["timestamp"] <= p[0].tstamp2,
+                    data["timestamp"] >= p[0].tstamp1,
+                    data["timestamp"] <= p[0].tstamp2,
                 )
             )
             profileDataIndices.append(indices.tolist())
@@ -602,8 +674,8 @@ def getprofilesindices(
             firstCast, secondCast = [0, 1] if p[0].tstamp1 < p[1].tstamp1 else [1, 0]
             indices = np.flatnonzero(
                 np.logical_and(
-                    self.data["timestamp"] >= p[firstCast].tstamp1,
-                    self.data["timestamp"] <= p[firstCast].tstamp2,
+                    data["timestamp"] >= p[firstCast].tstamp1,
+                    data["timestamp"] <= p[firstCast].tstamp2,
                 )
             )
             indices = np.concatenate(
@@ -611,8 +683,8 @@ def getprofilesindices(
                     indices,
                     np.flatnonzero(
                         np.logical_and(
-                            self.data["timestamp"] >= p[secondCast].tstamp1,
-                            self.data["timestamp"] <= p[secondCast].tstamp2,
+                            data["timestamp"] >= p[secondCast].tstamp1,
+                            data["timestamp"] <= p[secondCast].tstamp2,
                         )
                     ),
                 )
@@ -620,8 +692,8 @@ def getprofilesindices(
         else:
             indices = np.flatnonzero(
                 np.logical_and(
-                    self.data["timestamp"] >= p[regionIndex].tstamp1,
-                    self.data["timestamp"] <= p[regionIndex].tstamp2,
+                    data["timestamp"] >= p[regionIndex].tstamp1,
+                    data["timestamp"] <= p[regionIndex].tstamp2,
                 )
             )
 
@@ -631,13 +703,19 @@ def getprofilesindices(
 
 
 def getprofilesindicessortedbycast(
-    self: RSK, profiles: Union[int, Collection[int]] = [], direction: str = "both"
+    self: RSK,
+    profiles: Union[int, Collection[int]] = [],
+    direction: str = "both",
+    schedule: str = "default",
 ) -> List[List[int]]:
     """Get a list of indices for each cast direction used to index into :obj:`RSK.data`.
 
     Args:
         profiles (Union[int, Collection[int]], optional): profile number(s) to select. Defaults to [] (all profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
+        schedule (str, optional): which schedule to use. Defaults to "default", which selects the
+            schedule with the most non-NaN conductivity data, then temperature, and falls back to
+            schedule 1 if neither channel is present.
 
     Returns:
         List[List[int]]: a list of cast indices; each element in the returned list is a list
@@ -663,8 +741,8 @@ def getprofilesindicessortedbycast(
 
     profileRegions = self.getprofilesorerror(profiles)
     if direction == "both":
-        up = self.getprofilesindices(profiles, "up")
-        down = self.getprofilesindices(profiles, "down")
+        up = self.getprofilesindices(profiles, "up", schedule)
+        down = self.getprofilesindices(profiles, "down", schedule)
         indices_bycasts = []
 
         for i in range(min(len(up), len(down))):
@@ -679,13 +757,18 @@ def getprofilesindicessortedbycast(
             lastprofile: list = up[-1] if len(up) > len(down) else down[-1]
             indices_bycasts.append(lastprofile)
     else:
-        indices_bycasts = self.getprofilesindices(profiles, direction)
+        indices_bycasts = self.getprofilesindices(profiles, direction, schedule)
 
     return indices_bycasts
 
 
-def getdataseriesindices(self: RSK) -> List[List[int]]:
+def getdataseriesindices(self: RSK, schedule: str = "default") -> List[List[int]]:
     """Get a list of all the indices of :obj:`RSK.data`.
+
+    Args:
+        schedule (str, optional): which schedule to use. Defaults to "default", which selects the
+            schedule with the most non-NaN conductivity data, then temperature, and falls back to
+            schedule 1 if neither channel is present.
 
     Returns:
         List[List[int]]: a list of indices for the whole data series; the first element of the returned list
@@ -697,10 +780,13 @@ def getdataseriesindices(self: RSK) -> List[List[int]]:
     >>> dataSeriesIndices = rsk.getdataseriesindices()
 
     """
+    scheduleId = self._resolve_schedule(schedule)
+    data = self.dataArrays[scheduleId - 1]
+
     indices = np.flatnonzero(
         np.logical_and(
-            self.data["timestamp"] >= self.epoch.startTime,
-            self.data["timestamp"] <= self.epoch.endTime,
+            data["timestamp"] >= self.epoch.startTime,
+            data["timestamp"] <= self.epoch.endTime,
         )
     ).tolist()
 

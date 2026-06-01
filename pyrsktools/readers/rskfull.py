@@ -56,9 +56,11 @@ class RSKFullReader(Reader):
             ):
                 instance = childClass(
                     **{
-                        field: row[field]
-                        if field != "tstamp1" and field != "tstamp2"
-                        else rsktime2datetime(row[field])
+                        field: (
+                            row[field]
+                            if field != "tstamp1" and field != "tstamp2"
+                            else rsktime2datetime(row[field])
+                        )
                         for field in row.keys()
                     }
                 )
@@ -80,10 +82,12 @@ class RSKFullReader(Reader):
                 datatypeFields = {field.name: field.type for field in dataclasses.fields(datatype)}
                 commonFields = set(row.keys()).intersection(datatypeFields.keys())
 
-            fieldsDict = {
-                field: row[field]
-                if datatypeFields[field] != "datetime64"
-                else rsktime2datetime(row[field])
+            fieldsDict: Dict[str, Any] = {
+                field: (
+                    row[field]
+                    if datatypeFields[field] != "datetime64"
+                    else rsktime2datetime(row[field])
+                )
                 for field in commonFields
             }
 

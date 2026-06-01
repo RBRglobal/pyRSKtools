@@ -11,3 +11,8 @@ RSK2RSK
 ===========
 
 .. automethod:: pyrsktools.RSK.RSK2RSK
+
+RSK2RSKFULL
+===========
+
+.. automethod:: pyrsktools.RSK.RSK2RSKFULL

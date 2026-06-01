@@ -7,6 +7,11 @@ import numpy.ma as ma
 import numpy.typing as npt
 import re
 from scipy import interpolate, signal
+import warnings
+
+if TYPE_CHECKING:
+    from matplotlib.colors import Colormap
+    from pyrsktools import RSK
 
 
 def semver2int(semver: str) -> int:
@@ -14,7 +19,7 @@ def semver2int(semver: str) -> int:
     that can be compared using logical operators (e.g., <, ==, >).
 
     Args:
-        semver (str): the semantic verison string to convert.
+        semver (str): the semantic version string to convert.
 
     Returns:
         int: the converted version string.
@@ -32,6 +37,54 @@ def semver2int(semver: str) -> int:
         semverStr += c.zfill(3)
 
     return int(semverStr)
+
+
+# Rename map for temperature channels whose DB longName is generic "Temperature".
+# Key: shortName (channel key), Value: display name to use instead of "Temperature".
+# Only channels that need renaming are listed; unlisted keys keep their DB name.
+# Source: https://rbr-global.atlassian.net/wiki/spaces/RAD/pages/2383118380
+_TEMPERATURE_RENAME_MAP: dict = {
+    # pressuretemperature
+    "temp05": "Pressure Gauge Temperature",
+    "temp10": "Pressure Gauge Temperature",
+    "temp28": "Pressure Gauge Temperature",
+    "temp29": "Pressure Gauge Temperature",
+    "temp60": "Pressure Gauge Temperature",
+    # conductivitycelltemperature
+    "temp11": "Conductivity Cell Temperature",
+    "temp22": "Conductivity Cell Temperature",
+    "temp34": "Conductivity Cell Temperature",
+    "temp54": "Conductivity Cell Temperature",
+    # irradiancetemperature
+    "temp30": "Irradiance Temperature",
+    # rinkotemperature
+    "temp01": "Rinko Temperature",
+    # metstemperature
+    "temp06": "Mets Temperature",
+    # aadioptodetemperature
+    "temp07": "AADI Temperature",
+    # quadrantetemperature
+    "temp62": "Quadrante Temperature",
+    # tridente (generic label, key-specific)
+    "temp39": "Tridente Temperature",
+}
+
+
+def renamelongname(shortName: str, longName: str) -> str:
+    """Return the display longName for a channel, applying temperature renames.
+
+    If the shortName is in the rename map, returns the mapped name.
+    Otherwise returns the original longName unchanged.
+
+    Args:
+        shortName (str): the channel's shortName (key), e.g. "temp05".
+        longName (str): the channel's original longName from the DB, e.g. "Temperature".
+
+    Returns:
+        str: the display longName, possibly renamed.
+    """
+    result: str = _TEMPERATURE_RENAME_MAP.get(shortName, longName)
+    return result
 
 
 def formatchannelname(unformattedChannelName: str) -> str:
@@ -96,12 +149,12 @@ def createuniquechannelname(
         if existingChannel.startswith(channelName):
             count += 1
 
-    return channelName if count <= 0 else f"{channelName}{count}"
+    return channelName if count <= 0 else f"{channelName}{count+1}"
 
 
 def rsktime2datetime(rsktime: int) -> np.datetime64:
     """Converts milliseconds (e.g., a timestamp from a .rsk file)
-    into a NumPY ``datetime64`` object with millisecond precision.
+    into a NumPy ``datetime64`` object with millisecond precision.
 
     Args:
         rsktime (int): RSK time/milliseconds to convert.
@@ -114,7 +167,7 @@ def rsktime2datetime(rsktime: int) -> np.datetime64:
 
 
 def datetime2rsktime(datetime: np.datetime64) -> int:
-    """Converts a NumPY ``datetime64`` object (of any precision)
+    """Converts a NumPy ``datetime64`` object (of any precision)
     into milliseconds (integer value).
 
     Args:
@@ -129,18 +182,18 @@ def datetime2rsktime(datetime: np.datetime64) -> int:
 
 
 def intoarray(data: Any, dtype: str = "float64") -> npt.NDArray:
-    """Tries to transform any given value into a 1-D NumPY array
+    """Tries to transform any given value into a 1-D NumPy array
     with the specified data type.
 
     Args:
         data (Any): the data to try and convert (e.g., the value of type int, list, iterable, etc)
-        dtype (str): the data type of the created NumPY array (any valid NumPY type). Defaults to "float64".
+        dtype (str): the data type of the created NumPy array (any valid NumPy type). Defaults to "float64".
 
     Raises:
-        ValueError: if the given value could not be transformed into a NumPY array.
+        ValueError: if the given value could not be transformed into a NumPy array.
 
     Returns:
-        npt.NDArray: the 1-D NumPY array containing the passed-in values.
+        npt.NDArray: the 1-D NumPy array containing the passed-in values.
 
     Example:
 
@@ -184,7 +237,8 @@ def nanpad(a: npt.NDArray, padSize: int) -> npt.NDArray:
             f"Argument 'padSize' with value {padSize} is greater than given array length of {a.size}"
         )
 
-    pad = np.full(padSize, np.nan)
+    pad = np.full(padSize, np.nan, dtype=np.float64)
+    a = np.asarray(a, dtype=np.float64)  # Ensure numerical dtype
     return np.concatenate((pad, a, pad))
 
 
@@ -208,7 +262,7 @@ def padseries(a: npt.NDArray, padSize: int, edgePad: str) -> npt.NDArray:
         return zeroorderholdpad(a, padSize)
     else:
         raise ValueError(
-            f"Argument 'edgePad' ({edgePad}) is not recognized. Must be 'mirror', 'nan' or 'zeroorderhold'."
+            f"Argument 'edgePad' ({edgePad}) is not recognised. Must be 'mirror', 'nan' or 'zeroorderhold'."
         )
 
 
@@ -222,9 +276,11 @@ def runavg(a: npt.NDArray, windowLength: int, edgePad: str = "mirror") -> npt.ND
 
     return np.fromiter(
         (
-            np.nanmean(padded[i : i + windowLength])
-            if np.flatnonzero(np.isfinite(padded[i : i + windowLength])).size > 0
-            else np.nan
+            (
+                np.nanmean(padded[i : i + windowLength])
+                if np.flatnonzero(np.isfinite(padded[i : i + windowLength])).size > 0
+                else np.nan
+            )
             for i in range(a.size)
         ),
         "float64",
@@ -241,9 +297,11 @@ def runmed(a: npt.NDArray, windowLength: int, edgePad: str = "mirror") -> npt.ND
 
     return np.fromiter(
         (
-            np.nanmedian(padded[i : i + windowLength])
-            if np.flatnonzero(np.isfinite(padded[i : i + windowLength])).size > 0
-            else np.nan
+            (
+                np.nanmedian(padded[i : i + windowLength])
+                if np.flatnonzero(np.isfinite(padded[i : i + windowLength])).size > 0
+                else np.nan
+            )
             for i in range(a.size)
         ),
         "float64",
@@ -268,9 +326,11 @@ def runtriang(a: npt.NDArray, windowLength: int, edgePad: str = "mirror") -> npt
 
     return np.fromiter(
         (
-            np.nansum(padded[i : i + windowLength] * np.round(normcoeff, decimals=15))
-            if np.flatnonzero(np.isfinite(padded[i : i + windowLength])).size > 0
-            else np.nan
+            (
+                np.nansum(padded[i : i + windowLength] * np.round(normcoeff, decimals=15))
+                if np.flatnonzero(np.isfinite(padded[i : i + windowLength])).size > 0
+                else np.nan
+            )
             for i in range(a.size)
         ),
         "float64",
@@ -363,6 +423,9 @@ def shiftarray(inArray: npt.NDArray, shift: int, edgePad: str = "mirror") -> npt
     value specified by the argument "edgepad" to conserve the length of
     the input vector, except for the particular case of 'union'.
     """
+    if shift == 0:
+        return inArray.copy()
+
     if edgePad == "mirror":
         inPad = mirrorpad(inArray, abs(shift))
     elif edgePad == "zeroorderhold":
@@ -380,6 +443,8 @@ def shiftarray(inArray: npt.NDArray, shift: int, edgePad: str = "mirror") -> npt
 
     out: npt.NDArray = inPad[Ilag]
     if edgePad == "union":
-        out = out[~np.isnan(out)]
-
+        if shift > 0:
+            out = out[shift:]  # Shift forward (remove first 'shift' elements)
+        elif shift < 0:
+            out = out[:shift]  # Shift backward (remove last 'abs(shift)' elements)
     return out

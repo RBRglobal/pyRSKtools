@@ -10,7 +10,7 @@ sys.path.insert(0, (here / "../../pyrsktools").name)
 # -- Project information -----------------------------------------------------
 
 project = "pyRSKtools"
-copyright = "2022, RBR"
+copyright = "2026, RBR"
 author = "RBR"
 version = re.search(
     r'__version__ = "(.+?)"', (here / "../../pyrsktools/__init__.py").read_text("utf8")
