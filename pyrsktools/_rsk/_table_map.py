@@ -643,6 +643,8 @@ _STATIC_TABLE_MAP_v300: dict = {
 
 
 def create_rsk_table_map(rsk: RSK) -> dict:
+    # Deep-copy so per-RSK columns don't leak into the module-level blueprint
+    # across successive calls.
     tableMap = copy.deepcopy(_STATIC_TABLE_MAP)
 
     # Generate the columns names for the data tables.

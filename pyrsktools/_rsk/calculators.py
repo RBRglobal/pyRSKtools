@@ -463,7 +463,10 @@ def deriveBPR(self: RSK, schedules: Union[str, Collection[str]] = "all") -> None
         pChannel = [c for c in self.channels if c.channelID == pCal.n[0]][0]
         tChannel = [c for c in self.channels if c.channelID == pCal.n[1]][0]
         schedule_list = self._resolve_schedules(schedules)
-        channel_list = [pChannel, tChannel]
+        # getrefdataset/filldataset match columns by longName string; passing the
+        # Channel objects matched nothing (dropping the period columns) and crashed
+        # the multischedule path with "no field of name ...".
+        channel_list = [pChannel.longName, tChannel.longName]
 
         # Fetch the required data for each schedule
         if self.scheduleNumber > 1:

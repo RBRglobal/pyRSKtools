@@ -68,6 +68,7 @@ class RSK:
         trim,
         correctTM,
         correcttau,
+        correcttempADCcal,
         generate2D,
         centrebursttimestamp,
     )

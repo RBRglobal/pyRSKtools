@@ -509,7 +509,10 @@ def computeprofiles(
     # add the last one single cast
     if upstart.size != downstart.size:
         n = profilesMax - 1
-        nprofile = n * 3 - 2
+        # Must match the main loop's formula (1 + 3*n); the old n*3-2 collided with
+        # the last loop iteration's regionIDs, producing duplicate region.regionID
+        # (a UNIQUE-constraint crash on RSK2RSK export) for deployments ending mid-cast.
+        nprofile = 1 + 3 * n
 
         profileRegion = RegionProfile(
             datasetID=1,

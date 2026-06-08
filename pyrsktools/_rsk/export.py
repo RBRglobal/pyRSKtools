@@ -225,12 +225,10 @@ def RSK2CSV(
                     outputFilename = Path(self.filename).stem + f"_profile{i}" ".csv"
                 fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}", scheduleId)
 
-                for direction, indices in profilesDict.items():
+                for castDir, indices in profilesDict.items():
                     for row in data[["timestamp"] + channelNames][indices]:
                         fd.write(
-                            f",{spacing}".join(str(c) for c in row)
-                            + f",{spacing}{direction}"
-                            + "\n"
+                            f",{spacing}".join(str(c) for c in row) + f",{spacing}{castDir}" + "\n"
                         )
 
                 fd.close()
@@ -265,26 +263,18 @@ def _writedata(db: sqlite3.Connection, tableMap: dict, rsk: RSK) -> None:
     cur = db.cursor()
     columnValues: List[Any] = []
 
-    # Check if v300 schema
-    v300_schema = False
-    if semver2int(rsk.dbInfo.version) >= semver2int("3.0.0"):
-        v300_schema = True
-
     if rsk.dbInfo:
         tableName = "dbInfo"
         columnNames = ", ".join(tableMap[tableName]["columns"].keys())
         columnBinds = ("?, " * (len(tableMap[tableName]["columns"]))).rstrip(", ")
         columnValues = [
             rsk.dbInfo.version,
-            rsk.dbInfo.type,
+            # RSK2RSK writes the EPdesktop data layout, so force the EPdesktop type;
+            # the source's own type (e.g. "full") would otherwise mislabel the
+            # output. 3.0.0+ sources are rejected up front, so this is always v2.
+            "EPdesktop",
         ]
-        if v300_schema:
-            # force the created RSK to be EPdesktop to avoid later read conflicts
-            cur.execute(f"INSERT INTO {tableName} ({columnNames}) VALUES ('2.16.0','EPdesktop')")
-        else:
-            cur.execute(
-                f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues
-            )
+        cur.execute(f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues)
 
     if rsk.instrument:
         tableName = "instruments"
@@ -718,6 +708,54 @@ def _writedata(db: sqlite3.Connection, tableMap: dict, rsk: RSK) -> None:
                 f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues
             )
 
+    # Channels added to this RSK in memory (e.g. via addchannel) are written to
+    # the `channels` and `data` tables, but they have no `instrumentChannels` /
+    # `ranging` row and an empty `label`. Ruskin builds its channel list from
+    # `instrumentChannels`, requires a matching `ranging` row for the display
+    # range, and shows the `label` (which it derives from shortName, clobbering
+    # longName) -- so without these a derived channel is silently hidden. Mirror
+    # an existing channel's metadata here so RSK2RSK output stays Ruskin-visible
+    # without touching addchannel. (RSK2RSKFULL does the equivalent for 3.0.0+.)
+    if rsk.instrumentChannels:
+        covered = {iC.channelID for iC in rsk.instrumentChannels}
+        newChannels = [ch for ch in rsk.channels if ch.channelID not in covered]
+        if newChannels:
+            icInstrumentID = rsk.instrumentChannels[0].instrumentID
+            channelOrder = max(iC.channelOrder for iC in rsk.instrumentChannels)
+            rangingTemplate = rsk.ranging[0] if rsk.ranging else None
+            ranged = {r.channelID for r in rsk.ranging} if rsk.ranging else set()
+            for ch in newChannels:
+                channelOrder += 1
+                # channelStatus = 0 -> visible (not hidden) in Ruskin.
+                cur.execute(
+                    "INSERT OR REPLACE INTO instrumentChannels "
+                    "(instrumentID, channelID, channelOrder, channelStatus) VALUES (?, ?, ?, 0)",
+                    (icInstrumentID, ch.channelID, channelOrder),
+                )
+                # Matching ranging row (joined on channelOrder); mirror an existing
+                # row's instrumentID / mode / gain / availableGains.
+                if rangingTemplate is not None and ch.channelID not in ranged:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO ranging "
+                        "(instrumentID, channelID, channelOrder, mode, gain, availableGains) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            rangingTemplate.instrumentID,
+                            ch.channelID,
+                            channelOrder,
+                            rangingTemplate.mode,
+                            rangingTemplate.gain,
+                            rangingTemplate.availableGains,
+                        ),
+                    )
+                # Show the Ruskin display name (_dbName) rather than the
+                # shortName-derived label.
+                if not ch.label:
+                    cur.execute(
+                        "UPDATE channels SET label = ? WHERE channelID = ?",
+                        (ch._dbName, ch.channelID),
+                    )
+
     if rsk.data.size > 0:
         tableName = "data"
         columnNames = ", ".join(tableMap[tableName]["columns"].keys())
@@ -778,7 +816,9 @@ def RSK2RSK(self: RSK, outputDir: str = ".", suffix: Optional[str] = None) -> st
     * instrumentChannels, instrumentSensors, ranging
     * parameters, parameterKeys, appSettings, power
 
-    For single-schedule RSK files only. For multi-schedule (3.0.0+), use :meth:`.RSK.RSK2RSKFULL` instead.
+    Only supports the v2 schema and always writes the EPdesktop format. A 3.0.0+ RSK
+    (which includes every multi-schedule file) raises ``SchemaError``; use
+    :meth:`.RSK.RSK2RSKFULL` to export those, preserving their original schema.
 
     Example:
 
@@ -804,8 +844,11 @@ def RSK2RSK(self: RSK, outputDir: str = ".", suffix: Optional[str] = None) -> st
             f"{outputFilePath} already exists, please revise suffix for a different name."
         )
 
-    if self.scheduleNumber > 1:
-        raise SchemaError(f"This RSK contains multiple schedules, please use RSK2RSKFULL.")
+    if semver2int(self.dbInfo.version) >= semver2int("3.0.0"):
+        raise SchemaError(
+            f"RSK2RSK only supports the v2 schema; this RSK uses schema {self.dbInfo.version}. "
+            f"Use RSK2RSKFULL to export 3.0.0+ files (including all multi-schedule files)."
+        )
 
     tableMap = create_rsk_table_map(self)
     with sqlite3.connect(outputFilePath) as db:
@@ -1172,6 +1215,7 @@ def RSK2RSKFULL(
                     region.regionID,
                     region.latitude,
                     region.longitude,
+                    getattr(region, "source", None),
                 ]
             elif isinstance(region, RegionPlateau):
                 tableName = "regionPlateau"

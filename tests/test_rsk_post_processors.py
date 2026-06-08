@@ -248,6 +248,41 @@ class TestPostProcessors(unittest.TestCase):
             pyAFTER = rsk.data["timestamp"].astype(np.uint64)
             self.assertTrue((abs(pyAFTER - mAFTER) <= 1).all())
 
+    def test_centrebursttimestamp_accepts_burstinfo(self):
+        # Regression: a v3.x BURST schedule maps to a BurstInfo (not a WaveInfo).
+        # centrebursttimestamp used to detect burst schedules then reject them
+        # with `if not isinstance(scheduleInfo, WaveInfo): raise TypeError`, so a
+        # genuine burst file raised "This method only applies to wave data."
+        # BurstInfo must now be accepted and produce the same centred shift as
+        # the equivalent WaveInfo.
+
+        # Reference shift via the WaveInfo on the golden wave file.
+        with RSK(GOLDEN_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            before = rsk.data["timestamp"].astype(np.uint64).copy()
+            rsk.centrebursttimestamp()
+            waveAfter = rsk.data["timestamp"].astype(np.uint64).copy()
+
+        # Same data, but present the schedule as a BurstInfo, exactly as the
+        # v3.x readers build it for a BURST-mode schedule.
+        with RSK(GOLDEN_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            wave = rsk.scheduleInfos[0]
+            rsk.scheduleInfos[0] = BurstInfo(
+                scheduleID=wave.scheduleID,
+                burstID=wave.waveID,
+                samplingPeriod=wave.samplingPeriod,
+                repetitionPeriod=wave.repetitionPeriod,
+                samplingCount=wave.samplingCount,
+            )
+            # Must not raise (pre-fix raised TypeError on the BurstInfo).
+            rsk.centrebursttimestamp()
+            burstAfter = rsk.data["timestamp"].astype(np.uint64)
+
+            # Identical shift to the WaveInfo path, and timestamps actually moved.
+            self.assertTrue((burstAfter == waveAfter).all())
+            self.assertFalse((burstAfter == before).all())
+
     def test_trim(self):
         # ----- Matlab RSK tests -----
         # ----- Trim by timestamps -----

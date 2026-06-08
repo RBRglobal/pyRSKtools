@@ -180,3 +180,9 @@ centrebursttimestamp
 .. automethod:: pyrsktools.RSK.centrebursttimestamp
 
 
+correcttempADCcal
+----------------------------------
+
+.. automethod:: pyrsktools.RSK.correcttempADCcal
+
+

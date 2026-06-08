@@ -188,6 +188,7 @@ def addchannel(
     isMeasured: int = 0,
     isDerived: int = 0,
     schedule: str = "default",
+    shortName: Optional[str] = None,
 ) -> None:
     """Add a new channel with a defined channel name and unit. If the new channel already
     exists in the current RSK instance, it will overwrite the old one.
@@ -206,6 +207,9 @@ def addchannel(
         schedule (str, optional): which schedule to add data to. For multi-schedule files,
             an explicit schedule label must be provided (e.g., ``"s.CTD"``).
             Defaults to "default", which auto-resolves to the single available schedule.
+        shortName (str, optional): channel-type short name for the new channel. Defaults to None;
+            a known channel keeps its registered type, and an unknown one gets a generic count
+            type (``"cnt_00"``) unless a short name is given (e.g. to inherit a source channel's type).
 
     Example:
 
@@ -245,7 +249,9 @@ def addchannel(
 
     if channel in channelMap:
         channelInstance = Channel(
-            shortName=channelMap[channel].shortName,
+            # An explicit shortName still wins, so a derived channel (e.g. the ADC
+            # temperature correction) can inherit its source channel's instrument type.
+            shortName=shortName or channelMap[channel].shortName,
             longName=channel,
             units=units,
             unitsPlainText=units,
@@ -254,7 +260,7 @@ def addchannel(
     else:
         channelInstance = Channel(
             longName=channel,
-            shortName="cnt_00",
+            shortName=shortName or "cnt_00",
             units=units,
             unitsPlainText=units,
             _dbName=channel,

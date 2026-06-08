@@ -472,6 +472,85 @@ class TestExport(unittest.TestCase):
                     len(csvFiles), 0, "No CSV files generated for multi-schedule export"
                 )
 
+    def test_RSK2CSV_v300_multi_schedule_profiles(self):
+        """[regression] Per-profile CSV export must write BOTH schedules' profiles.
+
+        The per-profile loop variable used to shadow the `direction` parameter;
+        under the multi-schedule per-schedule loop the rebinding ('u', the last
+        key of the 'both' per-profile dict) persisted across schedule iterations
+        and raised "Invalid cast direction: u" on schedule 2, so schedule 2's
+        profile CSVs were never written.
+        """
+        with RSK(V300_MULTI_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.computeprofiles()
+            self.assertEqual(rsk.scheduleNumber, 2)
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                # profiles=[] selects all profiles, exercising the per-profile
+                # loop for every schedule. Pre-fix this raised ValueError on
+                # schedule 2.
+                try:
+                    rsk.RSK2CSV(outputDir=tmpdir, profiles=[], direction="both")
+                except ValueError as e:
+                    self.fail(f"RSK2CSV raised on multi-schedule profiles export: {e}")
+
+                csvFiles = [f for f in os.listdir(tmpdir) if f.endswith(".csv")]
+                s1 = [f for f in csvFiles if "schedule1_profile" in f]
+                s2 = [f for f in csvFiles if "schedule2_profile" in f]
+                if not s1:
+                    self.skipTest("fixture produced no profile CSVs (no profiles detected)")
+                self.assertTrue(
+                    s2,
+                    f"schedule 2 profile CSVs missing (direction-shadow regression); got {csvFiles}",
+                )
+
+    def test_RSK2RSKFULL_regiongeodata(self):
+        """[regression] RSK2RSKFULL must write a RegionGeoData region.
+
+        The regionGeoData INSERT supplied 4 values for the 5-column v300 map
+        (id, regionId, latitude, longitude, source), raising
+        sqlite3.ProgrammingError ("Incorrect number of bindings") for any RSK
+        that contains a geodata region. The fixtures carry 0 geodata rows, so
+        one is injected here.
+        """
+        with RSK(V300_MULTI_RSK.as_posix()) as rsk:
+            rsk.readdata()
+
+            geo = RegionGeoData(
+                datasetID=1,
+                regionID=99999,
+                type="GEO",
+                tstamp1=rsk.data["timestamp"][0],
+                tstamp2=rsk.data["timestamp"][-1],
+                label="test-geo",
+                latitude=48.0,
+                longitude=-69.0,
+            )
+            # The setter sorts the list, so pass a list (not a tuple).
+            rsk.regions = list(rsk.regions) + [geo]
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                # Pre-fix: sqlite3.ProgrammingError at the regionGeoData INSERT.
+                outputName = rsk.RSK2RSKFULL(
+                    inputPath=V300_MULTI_RSK.as_posix(),
+                    outputDir=tmpdir,
+                )
+                outputPath = os.path.join(tmpdir, outputName)
+                self.assertTrue(os.path.isfile(outputPath))
+
+                # The injected geodata row must have round-tripped.
+                conn = sqlite3.connect(outputPath)
+                try:
+                    rows = conn.execute("SELECT latitude, longitude FROM regionGeoData").fetchall()
+                finally:
+                    conn.close()
+                self.assertTrue(
+                    any(abs(r[0] - 48.0) < 1e-9 and abs(r[1] - (-69.0)) < 1e-9 for r in rows),
+                    f"injected geodata row not found in output regionGeoData: {rows}",
+                )
+
 
 class TestPostProcessors(unittest.TestCase):
     """Tests for post-processing methods on v3.0.0+ files."""
@@ -948,6 +1027,15 @@ class TestExportWithScheduleLabels(unittest.TestCase):
         """RSK2RSKv300 should no longer exist."""
         with RSK(V300_MULTI_RSK.as_posix()) as rsk:
             self.assertFalse(hasattr(rsk, "RSK2RSKv300"))
+
+    def test_RSK2RSK_rejects_v300(self):
+        """RSK2RSK is v2-only: a 3.0.0+ file must raise and point to RSK2RSKFULL."""
+        from pyrsktools._rsk.export import SchemaError
+
+        with RSK(V300_MULTI_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            with self.assertRaises(SchemaError):
+                rsk.RSK2RSK(outputDir="/tmp")
 
 
 class TestChannelDuplicateNaming(unittest.TestCase):

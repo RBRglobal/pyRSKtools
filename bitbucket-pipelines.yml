@@ -27,6 +27,10 @@ definitions:
               script:
                   - apt -y update && apt install -y git-lfs
                   - pip install .
+                  # Pin the golden-generating versions so the byte-exact golden tests
+                  # (test_routines_golden.py) run deterministically on this image; on the
+                  # other Python images they skip (version mismatch) by design.
+                  - pip install 'scipy==1.10.1' 'numpy==1.22.3'
                   - python --version
                   - make test
         - step: &unitTest3.9

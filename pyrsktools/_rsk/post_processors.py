@@ -15,6 +15,10 @@ from pyrsktools.channels import *
 from pyrsktools import utils
 from pyrsktools.utils import semver2int
 
+# Routine (array-in/array-out) backing the correcttempADCcal method.
+# Aliased so it does not collide with the post-processor method of the same name below.
+from pyrsktools.routines import correcttempADCcal as _adc_self_cal_routine
+
 if TYPE_CHECKING:
     from pyrsktools import RSK
 
@@ -1533,9 +1537,11 @@ def centrebursttimestamp(self: RSK) -> None:
     of each burst period; the sample is the average of the values during the corresponding burst.
     For users' convenience, this method modifies the timestamp from the beginning of each burst to the middle of it.
 
-    This method automatically detects all burst schedules and applies the correction to each one.
+    This method automatically detects the wave/burst schedule and applies the correction to it.
 
-    **NOTE**: This method operates on BURST schedules, which it detects automatically. For each burst schedule, it raises a TypeError if that schedule's info is not wave/burst info.
+    **NOTE**: This method operates on the wave/burst schedule, which it detects automatically
+    (assuming a single such schedule). It raises a TypeError if that schedule's info is not
+    wave or burst info.
 
     .. figure:: /img/RSKcentrebursttimestamp.png
         :scale: 30%
@@ -1551,37 +1557,125 @@ def centrebursttimestamp(self: RSK) -> None:
     """
     self.dataexistsorerror()
 
-    # Auto-detect burst schedules
-    burst_schedules = [
-        i + 1
-        for i, s in enumerate(self.schedules)
-        if s is not None and s.mode is not None and s.mode.upper() == "BURST"
-    ]
-    # If no burst schedules found, fall back to old behaviour for backward compat
-    if not burst_schedules:
-        burst_schedules = [1]  # default to schedule 1 for old schema
+    # Burst/wave data lives in a single schedule. Find the schedule whose info is
+    # wave or burst info (assuming there is only one such schedule); fall back to
+    # schedule 1 for the pre-3.x schema.
+    scheduleId = 1
+    for i, info in enumerate(self.scheduleInfos):
+        if isinstance(info, (WaveInfo, BurstInfo)):
+            scheduleId = i + 1
+            break
 
-    for scheduleId in burst_schedules:
-        # Get the target structured array
-        data = self.dataArrays[scheduleId - 1]
+    # Get the target structured array
+    data = self.dataArrays[scheduleId - 1]
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
 
-        if data is None:
-            raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+    scheduleInfo = self.scheduleInfos[scheduleId - 1]
+    if not isinstance(scheduleInfo, (WaveInfo, BurstInfo)):
+        raise TypeError("This method only applies to wave or burst data.")
 
-        scheduleInfo = self.scheduleInfos[scheduleId - 1]
-        scheduleMode = (
-            self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
+    dt = (scheduleInfo.samplingCount / 2) * scheduleInfo.samplingperiod()
+    data["timestamp"] = (data["timestamp"].astype("float64") + (dt * 1000)).astype("datetime64[ms]")
+
+    self.dataArrays[scheduleId - 1] = data
+    self.appendlog(
+        f"Timestamp for wave/burst data in schedule{scheduleId} centred/shifted by {dt} seconds."
+    )
+
+
+def correcttempADCcal(
+    self: RSK,
+    channel: str = "temperature",
+    schedule: str = "default",
+) -> None:
+    """Add a ``temperature_corrected`` channel with the periodic A2D self-calibration outliers removed.
+
+    Reads ``channel`` and the sample timestamps from this RSK, calls the
+    :func:`pyrsktools.routines.correcttempADCcal` routine to remove the
+    once-per-minute ADC self-calibration outliers, and adds the cleaned series as a new
+    ``temperature_corrected`` channel via :obj:`.RSK.addchannel`. The original ``channel`` is
+    left unchanged. If the file shows no confirmable self-cal signature the routine makes no
+    change, so ``temperature_corrected`` is added identical to the source (no error, no warning).
+
+    The numerical work lives in the standalone routine; this method is the RSK-aware wrapper
+    (it pulls the arrays out, calls the routine, and writes the result back).
+
+    Args:
+        channel (str, optional): longName of the temperature channel to clean. Defaults to "temperature".
+        schedule (str, optional): label of the schedule this function should work on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity data, then
+            temperature, and falls back to schedule 1 if neither channel is present.
+
+    Example:
+
+    >>> rsk.readdata()
+    ... rsk.correcttempADCcal()       # adds a temperature_corrected channel
+    ... cleaned = rsk.data["temperature_corrected"]
+
+    Example (mass-process a directory of .rsk files):
+
+    >>> from pathlib import Path
+    >>> from pyrsktools import RSK
+    >>> out_dir = Path("corrected"); out_dir.mkdir(parents=True, exist_ok=True)
+    >>> written = []
+    >>> for path in sorted(Path("deployment").glob("*.rsk")):
+    ...     with RSK(str(path)) as rsk:
+    ...         rsk.readdata()
+    ...         rsk.correcttempADCcal()      # adds temperature_corrected
+    ...         name = rsk.RSK2RSK(outputDir=str(out_dir))  # writes the corrected copy
+    ...         written.append(out_dir / name)              # RSK2RSK returns the bare filename
+    >>> print(f"wrote {len(written)} files")
+    """
+    self.dataexistsorerror()
+    self.channelsexistorerror(channel)
+
+    channelNames, channelUnits = self.getchannelnamesandunits(channel)
+    name = channelNames[0]
+    # Inherit the source channel's units; fall back to "" (unknown) rather than a
+    # misleading "°C" if the channel reports no units.
+    units = channelUnits[0] if channelUnits else ""
+
+    scheduleId = self._resolve_schedule(schedule)
+    data = self.dataArrays[scheduleId - 1]
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+
+    # The resolved schedule (especially "default", which ranks schedules by
+    # conductivity then temperature coverage) may not be the one holding `channel`.
+    # Guard the read so a missing channel gives a clear error instead of numpy's
+    # cryptic "no field of name ...".
+    if name not in data.dtype.names:
+        raise ValueError(
+            f"Channel '{name}' is not present in the resolved schedule "
+            f"(scheduleId={scheduleId}); pass a schedule label whose data contains it."
         )
 
-        if not isinstance(scheduleInfo, WaveInfo):
-            raise TypeError(f"This method only applies to wave data.")
+    temperature = data[name].astype(np.float64)
+    # The routine takes time in seconds; pass elapsed seconds from the first sample.
+    time = (data["timestamp"] - data["timestamp"][0]) / np.timedelta64(1, "s")
 
-        dt = (scheduleInfo.samplingCount / 2) * scheduleInfo.samplingperiod()
-        data["timestamp"] = (data["timestamp"].astype("float64") + (dt * 1000)).astype(
-            "datetime64[ms]"
-        )
+    # If no self-cal signature is found, the routine returns the series unchanged (no error).
+    corrected, mask = _adc_self_cal_routine(temperature, time)
 
-        self.dataArrays[scheduleId - 1] = data
-        self.appendlog(
-            f"Timestamp for wave data in schedule{scheduleId} centred/shifted by {dt} seconds."
-        )
+    # The corrected series is still temperature; pass the source channel's type
+    # (shortName) so addchannel doesn't type the new channel as a generic count.
+    src = next((c for c in self.channels if c.longName == name), None)
+    src_short_name = src.shortName if src is not None else None
+
+    self.addchannel(
+        corrected,
+        "temperature_corrected",
+        units=units,
+        shortName=src_short_name,
+        isMeasured=0,
+        isDerived=1,
+        # Pass the already-resolved schedule id so the write targets the same
+        # schedule the data was read from — and so "default" never reaches
+        # addchannel's multi-schedule guard (which would refuse it).
+        schedule=scheduleId,
+    )
+    self.appendlog(
+        f"temperature_corrected: removed periodic A2D self-calibration outliers from "
+        f"{name} ({int(mask.sum())} samples) via correcttempADCcal."
+    )

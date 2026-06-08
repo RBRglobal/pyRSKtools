@@ -35,3 +35,6 @@ pre-test/
 /docs/plans/
 /docs/superpowers/
 CLAUDE.md
+
+# draft/experimental scripts kept locally, not shipped
+/local testing/

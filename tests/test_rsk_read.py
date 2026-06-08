@@ -250,6 +250,30 @@ class TestRead(unittest.TestCase):
             self.assertEqual(len(rsk.diagnosticsData), 51)
         # TODO: more comparison to be done in RSKderiveAPT
 
+    def test_computeprofiles_oddcast_unique_regionids(self):
+        # Regression: a deployment ending mid-cast (unequal up/down counts) must not
+        # produce duplicate region.regionID. The trailing single-cast block used a
+        # stale id formula (n*3-2) that collided with the last full profile's ids,
+        # crashing RSK2RSK export with a UNIQUE-constraint error.
+        import os
+        from pathlib import Path
+        from random import randint
+
+        oddcast = (
+            Path(__file__).parent.resolve()
+            / "rsks"
+            / "rsktools"
+            / "ful_cont_2.18.2_upcastFirst_oddCast_profiling.rsk"
+        )
+        with RSK(oddcast.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.computeprofiles()
+            ids = [r.regionID for r in rsk.regions]
+            self.assertEqual(len(ids), len(set(ids)), f"duplicate region.regionID: {ids}")
+            # the duplicate previously crashed this export with a UNIQUE-constraint error
+            name = rsk.RSK2RSK(outputDir="/tmp", suffix=f"oddcast_{randint(0, 10 ** 6)}")
+            self.assertTrue(os.path.isfile(f"/tmp/{name}"))
+
     def test_computeprofiles(self):
         # ----- Golden RSK tests -----
         with RSK(GOLDEN_RSK.as_posix()) as rsk:
