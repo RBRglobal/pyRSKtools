@@ -383,6 +383,23 @@ class TestCalculators(unittest.TestCase):
                 self.assertIn("bpr_pressure", rsk.channelNames)
                 self.assertIn("bpr_temperature", rsk.channelNames)
 
+    def test_deriveBPR_idempotent(self):
+        # Regression: calling deriveBPR() repeatedly on the same RSK must
+        # re-derive in place, not accumulate bpr_pressure2/3, 4/5, ... channels
+        # (the suffix used to climb with the count of existing BPR channels).
+        with RSK(BPR_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveBPR()
+            namesAfterOne = [c.longName for c in rsk.channels]
+            bprAfterOne = sorted(n for n in namesAfterOne if n.startswith("bpr_pressure"))
+            rsk.deriveBPR()
+            rsk.deriveBPR()
+            namesAfterThree = [c.longName for c in rsk.channels]
+            bprAfterThree = sorted(n for n in namesAfterThree if n.startswith("bpr_pressure"))
+            self.assertEqual(bprAfterOne, ["bpr_pressure0", "bpr_pressure1"])
+            self.assertEqual(bprAfterThree, bprAfterOne)
+            self.assertEqual(len(namesAfterThree), len(namesAfterOne))
+
     def test_deriveO2(self):
         validDerives = {"concentration", "saturation"}
         validUnits = {"µmol/l", "ml/l", "mg/l"}

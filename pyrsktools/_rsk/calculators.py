@@ -441,9 +441,13 @@ def deriveBPR(self: RSK, schedules: Union[str, Collection[str]] = "all") -> None
 
     # Total number of Paros sensors (BPR and barometer)
     nParos = len(parosPCal)
-    nBPR = sum(
-        (1 for c in self.channels if c.longName.startswith(BprPressure.longName))
-    )  # Total number of (already existing) BPRs (updates further in loop)
+    # Per-call BPR sensor index. Start at 0 (not the count of existing
+    # bpr_pressure* channels) so that calling deriveBPR() repeatedly on the same
+    # RSK regenerates the same bpr_pressure0/bpr_pressure1/... names and overwrites
+    # the previous derivation in place. Counting existing channels here made the
+    # suffix climb every call (bpr_pressure0/1, then 2/3, 4/5, ...), accumulating
+    # stale channels on multi-Digiquartz BPRs instead of re-deriving idempotently.
+    nBPR = 0  # updated further in the loop, one step per BPR sensor
 
     # Loop over sensors that require application of calibration coefficients.
     # Each Paros has two channels, P and T.
