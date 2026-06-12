@@ -32,6 +32,13 @@ __version__ = "1.0.0"
 
 __all__ = ["correcttempADCcal"]
 
+# Input vector type. Each input is a 1-D vector of numbers -- a Python list or
+# tuple, or a 1-D numpy array -- and is converted to a float64 numpy array
+# internally, so callers need not build numpy arrays themselves. A scalar or a
+# 2-D/N-D input is rejected with ValueError: the routine corrects one time series
+# (a vector), not a matrix.
+Vector = npt.ArrayLike
+
 # --- tuning constants -------------------------------------------------------
 K_SIGMA = 5.0
 BASELINE_WIN = 5  # samples, centred rolling median -> baseline
@@ -62,32 +69,34 @@ THRESHOLD_MAX_C = 5.0e-4
 MAX_CORRECTION_C = 2.0e-3
 
 
-def correcttempADCcal(
-    temperature: npt.NDArray, time: npt.NDArray
-) -> Tuple[npt.NDArray, npt.NDArray]:
-    """Remove the periodic A2D self-calibration outliers from a temperature series.
+def correcttempADCcal(temperature: Vector, time: Vector) -> Tuple[npt.NDArray, npt.NDArray]:
+    """Remove the periodic A2D self-calibration outliers from a temperature vector.
 
     Version: 1.0.0
 
     Args:
-        temperature (numpy.ndarray): temperature samples, degrees C (1-D).
-        time (numpy.ndarray): matching sample times in **seconds** (1-D). Elapsed or
-            absolute both work: the routine phase-locks on the 60-s self-cal cycle, so it
-            only needs the 60-s periodicity and a consistent phase — not an absolute
-            wall-clock reference. The intervals must be the true sample spacing.
+        temperature: 1-D vector of temperature samples in degrees C (a list, tuple,
+            or 1-D numpy array).
+        time: matching 1-D vector of sample times in **seconds** (same length as
+            ``temperature``). Elapsed or absolute both work: the routine phase-locks on
+            the 60-s self-cal cycle, so it only needs the 60-s periodicity and a
+            consistent phase -- not an absolute wall-clock reference. The intervals must
+            be the true sample spacing.
 
     Returns:
-        tuple: ``(temperature_corrected, mask)`` — ``temperature_corrected`` is the cleaned
-        series (still a valid temperature, a drop-in replacement) and ``mask`` is a boolean
-        array, True for the samples that were actually corrected. A detected run that was
-        skipped (no finite neighbour, or the whole series) or whose interpolated proposal
-        clamped to no change is excluded, so ``mask.sum()`` is the number of samples
-        genuinely modified. If the periodic self-cal signature cannot be confirmed (the
-        file does not exhibit it, or is too short to verify), the series is returned
-        unchanged with an all-False ``mask`` — the routine never fabricates a correction.
+        tuple: ``(temperature_corrected, mask)`` -- both are 1-D ``numpy.ndarray`` the
+        same length as the inputs. ``temperature_corrected`` (float) is the cleaned series
+        (still a valid temperature, a drop-in replacement) and ``mask`` (bool) is True for
+        the samples that were actually corrected. A detected run that was skipped (no
+        finite neighbour, or the whole series) or whose interpolated proposal clamped to no
+        change is excluded, so ``mask.sum()`` is the number of samples genuinely modified.
+        If the periodic self-cal signature cannot be confirmed (the file does not exhibit
+        it, or is too short to verify), the series is returned unchanged with an all-False
+        ``mask`` -- the routine never fabricates a correction.
 
     Raises:
-        ValueError: if the inputs are not matched 1-D arrays or ``time`` decreases.
+        ValueError: if the inputs are not matched 1-D vectors (a scalar or a 2-D/N-D
+            input, or two different lengths), or if ``time`` decreases.
 
     Example:
 

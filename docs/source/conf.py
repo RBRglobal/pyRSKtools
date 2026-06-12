@@ -54,6 +54,15 @@ html_show_sourcelink = False
 
 # -- Options for autodoc  -------------------------------------------------
 autodoc_typehints_format = "short"
+# Render these type aliases by name instead of expanding them in signatures.
+# Without this, ``Vector`` (= numpy.typing.ArrayLike) explodes into its full
+# union and ``NDArray`` into ``ndarray[Any, dtype[ScalarType]]``. Requires the
+# annotated modules to use ``from __future__ import annotations``.
+autodoc_type_aliases = {
+    "Vector": "Vector",
+    "npt.NDArray": "NDArray",
+    "NDArray": "NDArray",
+}
 autoclass_content = "both"
 autodoc_member_order = "bysource"
 autodoc_preserve_defaults = True
