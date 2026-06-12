@@ -10,6 +10,7 @@ import numpy as np
 import numpy.ma as ma
 import numpy.typing as npt
 import sys
+import warnings
 from enum import IntEnum
 from pathlib import Path
 import re
@@ -178,6 +179,20 @@ def readdata(
         t1 = self.epoch.startTime
     if not t2:
         t2 = self.epoch.endTime
+
+    # A file with no deployment/epoch metadata (e.g. a barometer reference export)
+    # yields an all-NaT epoch. The default [t1, t2] window would then be NaT and the
+    # read's "timestamp BETWEEN t1 AND t2" filter would silently match nothing
+    # (RSKTOOLS-476). Fall back to a wide window so the full table is still read,
+    # and warn the user.
+    if (t1 is None or np.isnat(t1)) or (t2 is None or np.isnat(t2)):
+        warnings.warn(
+            "This RSK has no valid deployment/epoch start/end time; reading the entire "
+            "table. Pass explicit t1/t2 to bound the read.",
+            UserWarning,
+        )
+        t1 = np.datetime64("1970-01-01", "ms")
+        t2 = np.datetime64("2200-01-01", "ms")
 
     if t2 <= t1:
         raise ValueError("The end time (t2) must be greater (later) than the start time (t1).")
@@ -825,6 +840,20 @@ def readprocesseddata(
         t1 = self.epoch.startTime
     if not t2:
         t2 = self.epoch.endTime
+
+    # A file with no deployment/epoch metadata (e.g. a barometer reference export)
+    # yields an all-NaT epoch. The default [t1, t2] window would then be NaT and the
+    # read's "timestamp BETWEEN t1 AND t2" filter would silently match nothing
+    # (RSKTOOLS-476). Fall back to a wide window so the full table is still read,
+    # and warn the user.
+    if (t1 is None or np.isnat(t1)) or (t2 is None or np.isnat(t2)):
+        warnings.warn(
+            "This RSK has no valid deployment/epoch start/end time; reading the entire "
+            "table. Pass explicit t1/t2 to bound the read.",
+            UserWarning,
+        )
+        t1 = np.datetime64("1970-01-01", "ms")
+        t2 = np.datetime64("2200-01-01", "ms")
 
     if t2 <= t1:
         raise ValueError("The end time (t2) must be greater (later) than the start time (t1).")

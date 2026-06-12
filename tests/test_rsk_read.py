@@ -250,6 +250,22 @@ class TestRead(unittest.TestCase):
             self.assertEqual(len(rsk.diagnosticsData), 51)
         # TODO: more comparison to be done in RSKderiveAPT
 
+    def test_readdata_falls_back_when_epoch_missing(self):
+        # RSKTOOLS-476: a file with no deployment/epoch metadata (e.g. a barometer
+        # reference export) yields an all-NaT epoch. readdata() used to silently
+        # return 0 samples because it filtered "timestamp BETWEEN NaT AND NaT". It
+        # must instead fall back to a wide window (with a UserWarning) and still read
+        # the data.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.epoch = Epoch(
+                deploymentID=None,
+                startTime=np.datetime64("NaT"),
+                endTime=np.datetime64("NaT"),
+            )
+            with self.assertWarns(UserWarning):
+                rsk.readdata()
+            self.assertGreater(len(rsk.data), 0)
+
     def test_computeprofiles_oddcast_unique_regionids(self):
         # Regression: a deployment ending mid-cast (unequal up/down counts) must not
         # produce duplicate region.regionID. The trailing single-cast block used a
