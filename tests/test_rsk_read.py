@@ -101,21 +101,26 @@ class TestRead(unittest.TestCase):
                     self.assertIsNotNone(rsk.instrument.partNumber)
 
                 # Deployment
-                self.assertIsNotNone(rsk.deployment)
-                self.assertIsNotNone(rsk.deployment.deploymentID)
-                self.assertIsNotNone(rsk.deployment.instrumentID)
-                self.assertIsInstance(rsk.deployment.timeOfDownload, np.datetime64)
-                if rsk.dbInfo.type == "full":
-                    if semver2int(rsk.dbInfo.version) >= semver2int("2.16.0"):
-                        self.assertIsNotNone(rsk.deployment.dataStorage)
-                        self.assertIsNotNone(rsk.deployment.loggerInitialStatus)
+                if semver2int(rsk.dbInfo.version) < semver2int(
+                    "3.0.0"
+                ):  # Deployment table is discarded in new schema (v3.0.0 and later)
+                    self.assertIsNotNone(rsk.deployment)
+                    self.assertIsNotNone(rsk.deployment.deploymentID)
+                    self.assertIsNotNone(rsk.deployment.instrumentID)
+                    self.assertIsInstance(rsk.deployment.timeOfDownload, np.datetime64)
+                    if rsk.dbInfo.type == "full":
+                        if semver2int(rsk.dbInfo.version) >= semver2int("2.16.0"):
+                            self.assertIsNotNone(rsk.deployment.dataStorage)
+                            self.assertIsNotNone(rsk.deployment.loggerInitialStatus)
 
                 # Channels
                 self.assertIsNotNone(rsk.channels)
                 self.assertTrue(rsk.channels != [])
                 # Epoch
                 self.assertIsNotNone(rsk.epoch)
-                self.assertIsNotNone(rsk.epoch.deploymentID)
+                # Epoch table is discarded in new schema (v3.0.0 and later). startTime and endTime exist in dataset table.
+                if semver2int(rsk.dbInfo.version) < 3000000:
+                    self.assertIsNotNone(rsk.epoch.deploymentID)
                 self.assertIsInstance(rsk.epoch.startTime, np.datetime64)
                 self.assertIsInstance(rsk.epoch.endTime, np.datetime64)
                 # Schedule
@@ -244,6 +249,30 @@ class TestRead(unittest.TestCase):
             self.assertEqual(len(rsk.diagnosticsChannels), 4)
             self.assertEqual(len(rsk.diagnosticsData), 51)
         # TODO: more comparison to be done in RSKderiveAPT
+
+    def test_computeprofiles_oddcast_unique_regionids(self):
+        # Regression: a deployment ending mid-cast (unequal up/down counts) must not
+        # produce duplicate region.regionID. The trailing single-cast block used a
+        # stale id formula (n*3-2) that collided with the last full profile's ids,
+        # crashing RSK2RSK export with a UNIQUE-constraint error.
+        import os
+        from pathlib import Path
+        from random import randint
+
+        oddcast = (
+            Path(__file__).parent.resolve()
+            / "rsks"
+            / "rsktools"
+            / "ful_cont_2.18.2_upcastFirst_oddCast_profiling.rsk"
+        )
+        with RSK(oddcast.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.computeprofiles()
+            ids = [r.regionID for r in rsk.regions]
+            self.assertEqual(len(ids), len(set(ids)), f"duplicate region.regionID: {ids}")
+            # the duplicate previously crashed this export with a UNIQUE-constraint error
+            name = rsk.RSK2RSK(outputDir="/tmp", suffix=f"oddcast_{randint(0, 10 ** 6)}")
+            self.assertTrue(os.path.isfile(f"/tmp/{name}"))
 
     def test_computeprofiles(self):
         # ----- Golden RSK tests -----

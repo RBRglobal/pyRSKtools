@@ -15,8 +15,6 @@ class RSKEPDesktopReader(Reader):
     MIN_SUPPORTED_SEMVER: str = "1.13.4"
     MAX_SUPPORTED_SEMVER: str = "2.18.2"
 
-    # For EPdesktop 2.16.0, 2.18.2, there is no column of "content" (likely a bug) in the table of "regionComment"
-    # So discard content column for these two versions
     def regions(
         self,
     ) -> List[
@@ -47,8 +45,10 @@ class RSKEPDesktopReader(Reader):
                 columns.discard("regionType")
                 columns.add(f"{childTable}.type as regionType")
 
+            # For EPdesktop 2.15.0, 2.16.0, 2.18.2, there is no column of "content" in the table of "regionComment"
+            # So discard content column after v2.15.0
             if regionType == "COMMENT":
-                if self.version >= semver2int("2.16.0"):
+                if self.version >= semver2int("2.15.0"):
                     columns.discard("content")
 
             for row in self._query(
@@ -59,9 +59,11 @@ class RSKEPDesktopReader(Reader):
             ):
                 instance = childClass(
                     **{
-                        field: row[field]
-                        if field != "tstamp1" and field != "tstamp2"
-                        else rsktime2datetime(row[field])
+                        field: (
+                            row[field]
+                            if field != "tstamp1" and field != "tstamp2"
+                            else rsktime2datetime(row[field])
+                        )
                         for field in row.keys()
                     }
                 )
@@ -82,10 +84,12 @@ class RSKEPDesktopReader(Reader):
                 datatypeFields = {field.name: field.type for field in dataclasses.fields(datatype)}
                 commonFields = set(row.keys()).intersection(datatypeFields.keys())
 
-            fieldsDict = {
-                field: row[field]
-                if datatypeFields[field] != "datetime64"
-                else rsktime2datetime(row[field])
+            fieldsDict: Dict[str, Any] = {
+                field: (
+                    row[field]
+                    if datatypeFields[field] != "datetime64"
+                    else rsktime2datetime(row[field])
+                )
                 for field in commonFields
             }
 
@@ -120,9 +124,11 @@ class RSKEPDesktopReader(Reader):
             else:
                 for coefPrefix in ("c", "x", "n"):
                     fieldsDict[coefPrefix] = {
-                        int(field[1:]): np.nan
-                        if row[field] is None
-                        else (int(row[field]) if coefPrefix == "c" else float(row[field]))
+                        int(field[1:]): (
+                            np.nan
+                            if row[field] is None
+                            else (int(row[field]) if coefPrefix == "c" else float(row[field]))
+                        )
                         for field in row.keys()
                         if field.startswith(coefPrefix) and field[1:].isnumeric()
                     }

@@ -48,6 +48,20 @@ class RSKFullReader(Reader):
             if self.version <= semver2int("2.0.0"):
                 columns.discard("collapsed")
 
+            # Older RSK schemas are missing various region* columns that
+            # later dataclass fields assume (e.g. `region.collapsed` before
+            # 2.10.0, `regionPlateau.refUnit` before ~2.10.0). Introspect the
+            # actual tables and drop any unprefixed column the real schema
+            # doesn't expose. Prefixed names (e.g. "region.type") are left
+            # alone — those are always valid.
+            available: Set[str] = set()
+            if parentTable in self._tables:
+                available.update(self._getTableColumns(parentTable))
+            if childTable in self._tables:
+                available.update(self._getTableColumns(childTable))
+            # aliased selections like "childTable.type as regionType" → keep
+            columns = {c for c in columns if "." in c or " as " in c.lower() or c in available}
+
             for row in self._query(
                 parentTable,
                 columns=columns,
@@ -56,9 +70,11 @@ class RSKFullReader(Reader):
             ):
                 instance = childClass(
                     **{
-                        field: row[field]
-                        if field != "tstamp1" and field != "tstamp2"
-                        else rsktime2datetime(row[field])
+                        field: (
+                            row[field]
+                            if field != "tstamp1" and field != "tstamp2"
+                            else rsktime2datetime(row[field])
+                        )
                         for field in row.keys()
                     }
                 )
@@ -80,10 +96,12 @@ class RSKFullReader(Reader):
                 datatypeFields = {field.name: field.type for field in dataclasses.fields(datatype)}
                 commonFields = set(row.keys()).intersection(datatypeFields.keys())
 
-            fieldsDict = {
-                field: row[field]
-                if datatypeFields[field] != "datetime64"
-                else rsktime2datetime(row[field])
+            fieldsDict: Dict[str, Any] = {
+                field: (
+                    row[field]
+                    if datatypeFields[field] != "datetime64"
+                    else rsktime2datetime(row[field])
+                )
                 for field in commonFields
             }
 

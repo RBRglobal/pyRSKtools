@@ -56,10 +56,10 @@ class TestView(unittest.TestCase):
             rsk.derivesalinity()
 
             fig, axes = rsk.plotprofiles(
-                channels=["conductivity","temperature"],
+                channels=["conductivity", "temperature"],
                 direction="both",
             )
-            #plt.show()
+            # plt.show()
 
     def test_plotprocesseddata(self):
 
@@ -72,7 +72,7 @@ class TestView(unittest.TestCase):
                 rsk.plotprocesseddata(channels="pressure"),
                 rsk.plotdata(channels="pressure"),
             )
-            #plt.show()
+            # plt.show()
 
             # fig, axes = rsk.plotprocesseddata()
             # fig, axes = rsk.plotprocesseddata(channels="pressure")

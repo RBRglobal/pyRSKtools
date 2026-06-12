@@ -12,7 +12,13 @@ from abc import ABC, abstractmethod
 
 # Module imports
 from pyrsktools.datatypes import *
-from pyrsktools.utils import semver2int, datetime2rsktime, rsktime2datetime, formatchannelname
+from pyrsktools.utils import (
+    semver2int,
+    datetime2rsktime,
+    rsktime2datetime,
+    formatchannelname,
+    renamelongname,
+)
 
 
 class ChannelStatus(IntEnum):
@@ -58,10 +64,13 @@ class Reader(ABC):
     }
 
     def __init__(self: Reader, db: sqlite3.Connection, semver: str) -> None:
-        if not self.TYPE or not self.MIN_SUPPORTED_SEMVER or not self.MAX_SUPPORTED_SEMVER:
-            raise TypeError("Direct instantiation of the Reader class is prohibited.")
-
         self.version: int = semver2int(semver)
+        if self.version >= semver2int("3.0.0"):
+            if not self.MIN_SUPPORTED_SEMVER or not self.MAX_SUPPORTED_SEMVER:
+                raise TypeError("Direct instantiation of the Reader class is prohibited.")
+        else:
+            if not self.TYPE or not self.MIN_SUPPORTED_SEMVER or not self.MAX_SUPPORTED_SEMVER:
+                raise TypeError("Direct instantiation of the Reader class is prohibited.")
 
         # If current RSK version is not supported and it is has a version lesser than the latest version
         # we support, raise error.
@@ -153,7 +162,6 @@ class Reader(ABC):
             if outerJoin
             else ""
         )
-
         cur.execute(
             f"SELECT {columnsStr} FROM {table} {innerJoinStr} {outerJoinStr} {where} {orderByAsc} {orderByDesc} {limitStr}"
         )
@@ -176,9 +184,11 @@ class Reader(ABC):
 
             instance = datatype(
                 **{
-                    field: row[field]
-                    if datatypeFields[field] != "datetime64"
-                    else rsktime2datetime(row[field])
+                    field: (
+                        row[field]
+                        if datatypeFields[field] != "datetime64"
+                        else rsktime2datetime(row[field])
+                    )
                     for field in commonFields
                 }
             )
@@ -220,6 +230,19 @@ class Reader(ABC):
         """Get all channels from the 'channels' table."""
         datatype, table = Channel, "channels"
 
+        # Build channelOrder lookup from instrumentChannels or instrumentChannel if available
+        channel_order_map: dict = {}
+        for ic_table, id_col in [
+            ("instrumentChannels", "channelID"),
+            ("instrumentChannel", "channelId"),
+        ]:
+            if ic_table in self._tables:
+                cur = self._db.cursor()
+                cur.execute(f"SELECT {id_col}, channelOrder FROM {ic_table}")
+                for row in cur.fetchall():
+                    channel_order_map[row[0]] = row[1]
+                break
+
         # NOTE: Below is a slightly modified version of _createDatatypesFromQuery()
 
         results = []
@@ -234,20 +257,27 @@ class Reader(ABC):
                 datatypeFields = {field.name: field.type for field in dataclasses.fields(datatype)}
                 commonFields = set(row.keys()).intersection(datatypeFields.keys())
 
-            fields = {
-                field: row[field]
-                if datatypeFields[field] != "datetime64"
-                else rsktime2datetime(row[field])
+            fields: Dict[str, Any] = {
+                field: (
+                    row[field]
+                    if datatypeFields[field] != "datetime64"
+                    else rsktime2datetime(row[field])
+                )
                 for field in commonFields
             }
             fields["_dbName"] = fields["longName"]
-            longName = formatchannelname(fields["_dbName"])
+            displayName = renamelongname(fields.get("shortName", ""), fields["_dbName"])
+            longName = formatchannelname(displayName)
             if longName not in longNamesCount:
                 longNamesCount[longName] = 0
             else:
                 longNamesCount[longName] += 1
-                longName = f"{longName}{longNamesCount[longName]}"
+                longName = f"{longName}{longNamesCount[longName]+1}"
             fields["longName"] = longName
+
+            # Set channelOrder from instrumentChannel(s) lookup
+            if "channelID" in fields and fields["channelID"] in channel_order_map:
+                fields["channelOrder"] = channel_order_map[fields["channelID"]]
 
             instance = datatype(**fields)
             results.append(instance)
@@ -399,9 +429,11 @@ class Reader(ABC):
             ):
                 instance = childClass(
                     **{
-                        field: row[field]
-                        if field != "tstamp1" and field != "tstamp2"
-                        else rsktime2datetime(row[field])
+                        field: (
+                            row[field]
+                            if field != "tstamp1" and field != "tstamp2"
+                            else rsktime2datetime(row[field])
+                        )
                         for field in row.keys()
                     }
                 )
@@ -410,41 +442,80 @@ class Reader(ABC):
         return results
 
     def _data(
-        self, table: str, channels: List[Channel], startTime: np.datetime64, endTime: np.datetime64
+        self,
+        table: str,
+        channels: List[Channel],
+        startTime: np.datetime64,
+        endTime: np.datetime64,
+        schedule: int = 1,
     ) -> npt.NDArray:
+        if self.version >= 3000000:
+            tstampColumn = "timestamp"
+        else:
+            tstampColumn = "tstamp"
         t1, t2 = datetime2rsktime(startTime), datetime2rsktime(endTime)
         channelRe = re.compile(r"channel(\d+)")
 
         # Because we are returning a Numpy array, let's always create the array dtype
         # for consistency sake. To do that, we need the columns before anything.
-        columns = self._getTableColumns(table)
-        queryColumns = ["tstamp"]
         # From columns and given channels, create the dtype
-        types = [("timestamp", "datetime64[ms]")]
-        channelIDs = set([c.channelID for c in channels])
+        columns = self._getTableColumns(table)
+        if self.version >= 3000000:
+            queryColumns = [tstampColumn, "id", "datasetId", "scheduleId", "sampleIndex"]
+            types = [
+                ("timestamp", "datetime64[ms]"),
+                ("id", "int64"),
+                ("datasetId", "int64"),
+                ("scheduleId", "int64"),
+                ("sampleIndex", "int64"),
+            ]
+        else:
+            queryColumns = [tstampColumn]
+            types = [("timestamp", "datetime64[ms]")]
+
+        suffix_to_channel = {c._col_index: c for c in channels}
         for key in columns:
             if match := channelRe.match(key):
-                channelID = int(match.group(1))
-                if channelID in channelIDs:
-                    channelName = [c.longName for c in channels if c.channelID == channelID]
-                    types.append((channelName[0], "float64"))
+                suffix = int(match.group(1))
+                if suffix in suffix_to_channel:
+                    types.append((suffix_to_channel[suffix].longName, "float64"))
                     queryColumns.append(key)
+        if self.version >= 3000000:
+            where = f"{tstampColumn} BETWEEN {t1} AND {t2}"
+            if schedule is not None:
+                where += f" AND scheduleId = {schedule}"
+            rows = self._query(
+                table,
+                columns=queryColumns,
+                where=where,
+                orderByAsc=tstampColumn,
+            )
+            if not rows:
+                return np.array([], dtype=types)
 
-        rows = self._query(
-            table,
-            columns=queryColumns,
-            where=f"tstamp BETWEEN {t1} AND {t2}",
-            orderByAsc="tstamp",
-        )
-        if not rows:
-            return np.array([], dtype=types)
+            return np.fromiter(
+                ((rsktime2datetime(r[0]), *r[1:]) for r in rows), dtype=types, count=len(rows)
+            )
+        else:
+            rows = self._query(
+                table,
+                columns=queryColumns,
+                where=f"{tstampColumn} BETWEEN {t1} AND {t2}",
+                orderByAsc=tstampColumn,
+            )
+            if not rows:
+                return np.array([], dtype=types)
 
-        return np.fromiter(
-            ((rsktime2datetime(r[0]), *r[1:]) for r in rows), dtype=types, count=len(rows)
-        )
+            return np.fromiter(
+                ((rsktime2datetime(r[0]), *r[1:]) for r in rows), dtype=types, count=len(rows)
+            )
 
     def data(
-        self, channels: List[Channel], startTime: np.datetime64, endTime: np.datetime64
+        self,
+        channels: List[Channel],
+        startTime: np.datetime64,
+        endTime: np.datetime64,
+        schedule: int = 1,
     ) -> npt.NDArray:
         """Get all data from the 'data' table.
 
@@ -454,12 +525,40 @@ class Reader(ABC):
         """
         table = "data"
 
-        return self._data(table, channels, startTime, endTime)
+        return self._data(table, channels, startTime, endTime, schedule)
 
     def processedData(
-        self, channels: List[Channel], startTime: np.datetime64, endTime: np.datetime64
+        self,
+        channels: List[Channel],
+        startTime: np.datetime64,
+        endTime: np.datetime64,
+        schedule: int = 1,
     ) -> npt.NDArray:
-        """Get all burst data from the 'burstData' or (in newer RSK version) 'processedData<type>` table(s)."""
-        table = "burstData"
+        """Get burst data from the burst/wave-data table.
 
-        return self._data(table, channels, startTime, endTime)
+        The table name depends on RSK schema version:
+
+        * v3.2.0 — ``dataWave``
+        * v3.0.0 transitional — ``dataBurst``
+        * v2 (EPdesktop / full) — ``burstData``
+
+        Detect by probing ``sqlite_master`` rather than relying on the dbInfo
+        version, because some files report v3.0.0 but actually carry the
+        v3.2.0 ``dataWave`` table. If none of these tables exist in the file,
+        ``_data`` returns an empty array.
+        """
+        cur = self._db.cursor()
+        cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('dataWave', 'dataBurst', 'burstData')"
+        )
+        available = {r[0] for r in cur.fetchall()}
+        # Prefer modern v3.2.0 name; fall back to v3.0.0 transitional, then v2.
+        if "dataWave" in available:
+            table = "dataWave"
+        elif "dataBurst" in available:
+            table = "dataBurst"
+        else:
+            table = "burstData"
+
+        return self._data(table, channels, startTime, endTime, schedule)

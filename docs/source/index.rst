@@ -25,6 +25,7 @@ pyRSKtools
    channels
    datatypes
    utils
+   routines
 
 .. toctree::
    :maxdepth: 4

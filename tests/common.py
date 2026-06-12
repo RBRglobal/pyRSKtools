@@ -14,8 +14,26 @@ _HERE = Path(__file__).parent.resolve()
 _RSK_DIR = _HERE / "rsks/rsktools"
 _CSV_DIR = _RSK_DIR / "csv"
 _VERSION_DIR = _RSK_DIR / "version"
+_V300_DIR = _RSK_DIR / "v300"
 
-RSK_FILES: Tuple[Path] = tuple(_RSK_DIR.glob("*.rsk"))
+# Fixtures that are scoped to a specific feature's test suite (e.g.
+# RSKTOOLS-465's barometer tests) and aren't valid inputs to the generic
+# "iterate every RSK / every CSV" tests. They live in the same directory
+# but must be excluded so that, e.g., test_derivedepth doesn't try to
+# readdata() on the Mensor barometer fixture (NULL dataset bounds), and
+# test_csv2rsk doesn't try to parse the headered barometer CSV.
+_RSK_FILES_EXCLUDE: FrozenSet[str] = frozenset(
+    {
+        "RBRbarometer_partial.rsk",
+        "RSK-13583-pre-barometer.rsk",
+        "RSK-13583-golden.rsk",
+    }
+)
+_CSV_FILES_EXCLUDE: FrozenSet[str] = frozenset({"barometer-partial.csv"})
+
+RSK_FILES: Tuple[Path] = tuple(
+    p for p in _RSK_DIR.glob("*.rsk") if p.name not in _RSK_FILES_EXCLUDE
+)
 RSK_FILES_PROFILING: Tuple[Path] = tuple(_RSK_DIR.glob("*profiling.rsk"))
 RSK_FILES_BPR: Tuple[Path] = tuple(_RSK_DIR.glob("*bpr.rsk"))
 RSK_FILES_MOOR: Tuple[Path] = tuple(_RSK_DIR.glob("*moor.rsk"))
@@ -25,8 +43,13 @@ GOLDEN_RSK: Path = _RSK_DIR / "EPd_wave_2.0.0_profiling.rsk"
 GOLDEN_RSK_TYPE: str = "EPdesktop"
 GOLDEN_RSK_VERSION: str = "2.0.0"
 
-CSV_FILES: Tuple[Path] = tuple(_CSV_DIR.glob("*.csv"))
+CSV_FILES: Tuple[Path] = tuple(
+    p for p in _CSV_DIR.glob("*.csv") if p.name not in _CSV_FILES_EXCLUDE
+)
 GOLDEN_CSV: Path = _CSV_DIR / "minimal_ctd.csv"
+
+V300_MULTI_RSK: Path = _V300_DIR / "ful_cont_3.0.0_profiling.rsk"
+V320_SINGLE_RSK: Path = _V300_DIR / "ful_cont_3.2.0_CPtest.rsk"
 
 MATLAB_RSK: Path = _RSK_DIR / "ful_cont_2.18.2_profiling.rsk"
 MATLAB_DATA_DIR: Path = _RSK_DIR / "mRSKtools_data"

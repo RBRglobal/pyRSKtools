@@ -4,11 +4,12 @@ Getting started
 
 Overview
 ========
-pyRSKtools is RBR's open source Python toolbox for reading, post-processing, visualizing, and exporting RBR logger data. 
+pyRSKtools is RBR's open source Python toolbox for reading, post-processing, visualising, and exporting RBR logger data. 
 Users may plot data as a time series or as depth profiles using tailored plotting utilities. Time-depth heat maps can be
-plotted easily to visualize transects or moored profiler data. A full suite of data post-processing functionality, such as
-methods to match sensor time constants and bin average, are available to enhance data quality. A `"sample.rsk"`_ file is 
-available for testing purpose.
+plotted easily to visualise transects or moored profiler data. A full suite of data post-processing functionality, such as
+methods to match sensor time constants and bin average, are available to enhance data quality. A `"sample.rsk"`_ file is
+available for testing purposes.
+
 
 Basic usage
 ===========
@@ -87,12 +88,23 @@ An example of what printing may look like is provided below:
 To learn the differences between *internal state*, *informational*, and *computational* attributes, please refer to
 the `API overview`_ page.
 
+Retrieve metadata from the RSK
+==============================
+
+Most of the metadata can be shown using print(rsk.metadata_of_interest) once the rsk is opened. For example, to display the instrument channels:
+
+.. code-block:: python
+
+    print(rsk.instrumentChannels)
+
+For a list of metadata and information that is stored and can be retrieved in the RSK object, please see :class:`.RSK`.
+
 Reading data from an RSK file
 =============================
 
 To read data from the instrument, use the :meth:`.RSK.readdata` method. This method will read the full dataset
 by default. Because RSK files can store a large amount of data, it may be preferable to read a subset of the
-data, specified using start and end times in `NumPY`_ `datetime64`_ format. For example:
+data, specified using start and end times in `NumPy`_ `datetime64`_ format. For example:
 
 .. code-block:: python
 
@@ -111,8 +123,8 @@ data, specified using start and end times in `NumPY`_ `datetime64`_ format. For 
     print(rsk.data["temperature"])
     # [15.49902344 15.76919556 12.08074951 ...  8.67211914  ...]
 
-Note that the computational attribute :obj:`.RSK.data` is a `NumPY array`_ object with column
-labels (see `NumPY dtype`_ objects) specified by the channel metadata read by
+Note that the computational attribute :obj:`.RSK.data` is a `NumPy array`_ object with column
+labels (see `NumPy dtype`_ objects) specified by the channel metadata read by
 :meth:`.RSK.open`. Refer to the `API overview`_ page for more information.
 
 The channel names for each column in :obj:`.RSK.data` are contained in
@@ -146,7 +158,7 @@ upcast and downcast "events" automatically. Users may wish to interact with thei
 time series.
 
 The :meth:`.RSK.getprofilesindices` method reads CTD data and returns a list of profile/cast indices.
-In other words, each element in the returned list is a list itself which may be used to index into :obj:`.RSK.data`
+In other words, each element in the returned list is a list itself which may be used to index into :obj:`.RSK.data` (or :obj:`.RSK.dataArrays["s.CTD"]` for a specific schedule)
 to get all the data points for that respective profile/cast. For example, to read the upcast and downcast of the first
 3 profiles (profiles start at index 0) from the RSK file, run:
 
@@ -176,7 +188,7 @@ Deriving new channels from measured channels
 In this particular example, *practical salinity* can be derived from conductivity, temperature, and
 pressure because the file comes from a CTD-type instrument. :meth:`.RSK.derivesalinity` is a wrapper for the
 `TEOS-10 GSW`_ function ``gsw_SP_from_C``, and adds a new channel called ``"salinity"`` as a column
-in :obj:`.RSK.data`. The official Python implementation of the TEOS-10 GSW toolbox is freely available
+in :obj:`.RSK.dataArrays`. The official Python implementation of the TEOS-10 GSW toolbox is freely available
 and can be found `here <https://github.com/TEOS-10/GSW-Python>`_.
 
 
@@ -198,7 +210,7 @@ pyRSKtools also has wrapper methods for a few common TEOS-10 variables such as `
 Plotting
 ========
 
-pyRSKtools contains a number of convenient plotting utilities. If the data can be organized as profiles, then it
+pyRSKtools contains a number of convenient plotting utilities. If the data can be organised as profiles, then it
 can be easily plotted with :meth:`.RSK.plotprofiles`. For example, to plot the upcasts of temperature, salinity,
 and chlorophyll, run:
 
@@ -217,6 +229,24 @@ and chlorophyll, run:
     :scale: 85%
     :alt: plot profiles example
 
+In the case where no profile is available, data can be still plotted as a time series with :meth:`.RSK.plotdata`.
+For example, to plot temperature, O2 saturation, and pressure as time series, run:
+
+.. code-block:: python
+
+    import matplotlib.pyplot as plt
+
+    fig, axes = rsk.plotdata(
+        channels=["temperature", "dissolved_o2_saturation", "pressure"],
+    )
+
+    plt.show()
+
+.. figure:: /img/plot_data.png
+    :scale: 65%
+    :alt: plot data example
+
+
 Customizing plots
 =================
 
@@ -234,6 +264,135 @@ For example, to increase the line width of the first profile in all subplots (be
     :scale: 70%
     :alt: customizing plots example
 
+Multi-schedule Support
+===========================
+With Gen3.5 and Gen4 loggers, RBR instruments can have sensors working at different sampling rates at the same time. Their data are stored in
+different schedules with the introduction of 3.0.0 schema RSK. With a 3.0.0+ schema RSK file containing multiple schedules, RSKtools reads all
+data with :meth:`.RSK.readdata` automatically and stores them in ``RSK.dataArrays``, a list where each element holds data for one schedule.
+``RSK.data`` is an alias for ``RSK.dataArrays[0]``. You can also retrieve a schedule-specific dataset directly by label, for example
+``RSK.dataArrays["s.CTD"]``.
+
+Schedule labels
+---------------
+Each schedule has a **label** (e.g., ``"s.CTD"``, ``"s.ODO"``). These labels are how you tell pyRSKtools which schedule to work with.
+You can also retrieve the corresponding metadata directly with ``rsk.schedules["s.CTD"]`` and
+``rsk.scheduleInfos["s.CTD"]``. Always check the available labels before processing:
+
+.. code-block:: python
+
+    for i, sched in enumerate(rsk.schedules, start=1):
+        info = rsk.scheduleInfos[sched.label]
+        print(
+            f"Schedule {i}: label='{sched.label}', mode={sched.mode}, "
+            f"sampling period={info.samplingperiod()}s"
+        )
+
+How schedules are used across functions
+---------------------------------------
+
+- **Derive functions** (e.g., :meth:`.RSK.derivesalinity`) accept ``schedules`` (plural) and default to ``"all"``.
+  They derive the wanted channel for every schedule, using the most recent available measurement from any schedule for each timestamp.
+
+- **Post-processing functions** (e.g., :meth:`.RSK.despike`) accept ``schedule`` (singular) and default to ``"default"``,
+  which auto-detects the schedule with the most non-NaN conductivity data, then temperature, and falls back to schedule 1
+  if neither channel is available. Post-processing parameters are often schedule-specific, so these functions operate on one
+  schedule at a time.
+
+- **``RSK.computeprofiles()``** is another exception: its ``schedule="default"`` picks the schedule containing the most
+  non-NaN pressure data, then sea pressure.
+
+- **``RSK.calculateCTlag()``** is the main exception: its ``schedule="default"`` picks the schedule containing both
+  conductivity and temperature with the most non-NaN data in both channels.
+
+- **Plot functions** (e.g., :meth:`.RSK.plotdata`) accept ``schedules`` (plural) and default to ``"all"``.
+  A list matching the number of channels can be passed for per-channel schedule control.
+
+- **``RSK.images()``** is another exception: it operates on one schedule at a time and defaults to
+  ``schedule="default"``, using the same single-schedule auto-detection as other schedule-specific functions.
+
+Working with an RSK file with multiple schedules
+================================================
+
+To work with an RSK file with multiple schedules, read the data as usual:
+
+.. code-block:: python
+
+    rsk.readdata(t1, t2)
+
+To inspect schedules and their data:
+
+.. code-block:: python
+
+    print(rsk.scheduleNumber)  # how many schedules
+
+    print(rsk.schedule)        # first schedule (alias for schedules[0])
+    print(rsk.scheduleInfo)    # first schedule info
+    print(rsk.data[:4])        # first 4 data points from schedule 1
+
+    print(rsk.schedules["s.ODO"])         # schedule labelled s.ODO
+    print(rsk.scheduleInfos["s.ODO"])     # info for schedule labelled s.ODO
+    print(rsk.dataArrays["s.ODO"][:4])    # first 4 data points from the s.ODO schedule
+
+When an RSK has multiple schedules, it can still have recorded regions of profiles.
+To manually compute profiles, specify the schedule label:
+
+.. code-block:: python
+
+    rsk.computeprofiles(schedule="s.CTD")  # use CTD data to compute profiles
+
+To plot data from multiple schedules:
+
+.. code-block:: python
+
+    # Plot all channels from all schedules
+    rsk.plotdata()
+
+    # Plot specific channels from a single schedule
+    rsk.plotdata(channels=["temperature", "conductivity"], schedules="s.CTD")
+
+    # Mix-and-match: per-channel schedule control
+    rsk.plotdata(
+        channels=["temperature", "dissolved_o2_concentration"],
+        schedules=["s.CTD", "s.ODO"],
+    )
+
+For schedule-specific plots like a T-S diagram:
+
+.. code-block:: python
+
+    rsk.plotTS(schedules="s.CTD")
+
+Derive functions default to all schedules. Even if a schedule lacks temperature measurements,
+salinity can still be derived using the last available measurement from other schedules:
+
+.. code-block:: python
+
+    rsk.deriveseapressure()  # derives for all schedules by default
+
+    # Or derive for specific schedules only
+    rsk.derivedepth(schedules="s.CTD")
+    rsk.derivevelocity(schedules="s.CTD")
+
+Post-processing functions operate on one schedule at a time. Specify the schedule label explicitly:
+
+.. code-block:: python
+
+    rsk.binaverage(direction="down", binSize=20.0, boundary=0.5, schedule="s.CTD")
+    rsk.binaverage(direction="down", binSize=50.0, boundary=0.5, schedule="s.ODO")
+
+To export a multi-schedule RSK to CSV:
+
+.. code-block:: python
+
+    rsk.RSK2CSV(outputDir="./output")  # exports all schedules, one CSV per schedule
+    rsk.RSK2CSV(outputDir="./output", schedules="s.CTD")  # export only CTD schedule
+
+To export as a full schema RSK file (EPdesktop RSK does not support multiple schedules):
+
+.. code-block:: python
+
+    rsk.RSK2RSKFULL(inputPath="sample_multi_schedule.rsk", outputDir="./output", suffix="processed")
+
 Other resources
 ===============
 
@@ -244,13 +403,14 @@ It also contains methods to export the data to CSV files.
 
 .. _with statement context manager: https://docs.python.org/3/reference/datamodel.html#context-managers
 .. _API overview: ../api-overview.html
-.. _NumPY: https://numpy.org
+.. _NumPy: https://numpy.org
 .. _datetime64: https://numpy.org/doc/stable/reference/arrays.datetime.html
-.. _NumPY array: https://numpy.org/doc/stable/reference/arrays.html
-.. _NumPY dtype: https://numpy.org/doc/stable/reference/arrays.dtypes.html
+.. _NumPy array: https://numpy.org/doc/stable/reference/arrays.html
+.. _NumPy dtype: https://numpy.org/doc/stable/reference/arrays.dtypes.html
 .. _Ruskin: https://rbr-global.com/products/software
 .. _TEOS-10 GSW: https://teos-10.org/
 .. _API documentation: ../api-overview.html
 .. _post-processing guide: post-processing-guide.html
 .. _matplotlib: https://matplotlib.org/
 .. _"sample.rsk": https://bitbucket.org/rbr/pyrsktools/raw/master/sample.rsk
+.. _"sample_multi_schedule.rsk": https://bitbucket.org/rbr/pyrsktools/raw/master/sample_multi_schedule.rsk

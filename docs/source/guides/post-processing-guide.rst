@@ -4,16 +4,27 @@ Post-processing
 
 Overview
 ========
-pyRSKtools is RBR's open source Python toolbox for reading, post-processing, visualizing, and exporting RBR logger data. 
+pyRSKtools is RBR's open source Python toolbox for reading, post-processing, visualising, and exporting RBR logger data. 
 Users may plot data as a time series or as depth profiles using tailored plotting utilities. Time-depth heat maps can be
-plotted easily to visualize transects or moored profiler data. A full suite of data post-processing functionality, such as
+plotted easily to visualise transects or moored profiler data. A full suite of data post-processing functionality, such as
 methods to match sensor time constants and bin average, are available to enhance data quality.
 
 You may review the `pyRSKtools getting started guide`_ for an introduction on how to connect to an RSK file via the :class:`.RSK` class.
 
 pyRSKtools includes a series of methods to post-process RBR logger data. Below we show how to implement some common processing steps to obtain the highest quality data possible.
-All post-processing methods are customizable via input arguments. Documentation for
+All post-processing methods are customisable via input arguments. Documentation for
 each method can be accessed using the Python commands doc and help. 
+
+Note on post-processing functions with multi-schedule RSK
+=========================================================
+Unlike derive functions, post-processing functions are usually very schedule-specific.
+Their default behaviour is to only work on one schedule at a time.
+If no ``schedule`` is specified, they default to the schedule with the most non-NaN conductivity data
+(then temperature), falling back to schedule 1 if neither channel is available.
+``RSK.calculateCTlag()`` is the main exception: its default chooses the schedule containing
+both conductivity and temperature with the most non-NaN data in both channels.
+Use ``RSK.schedules`` to check available schedule labels and specify the desired schedule
+explicitly (e.g., ``schedule="s.CTD"``).
 
 Basic Usage
 ============
@@ -66,12 +77,24 @@ We suggest deriving sea pressure first, especially when an atmospheric pressure 
 value of 10.1325 dbar is desired. The ``patm`` argument is the atmospheric pressure used to calculate the sea pressure.
 A custom value can be used; otherwise, the default is to retrieve the value stored in the parameters field
 or to assume it is 10.1325 dbar if the parameter's field is unavailable.
-:meth:`.RSK.deriveseapressure` also supports a variable ``patm`` input as a list, when that happens,
-the input list should have the same length as :obj:`.RSK.data`. In this example, we'll take atmospheric pressure to be 10 dbar.
+:meth:`.RSK.deriveseapressure` also supports a variable ``patm`` input as a list. In this example, we'll take atmospheric pressure to be 10 dbar.
 
 .. code-block:: python
 
-    rsk.deriveseapressure(patm = 10)
+    rsk.deriveseapressure(patm=10)
+
+In this case, the function will derive sea pressure for all available schedules assuming patm is 10.
+To derive sea pressure for a specific schedule with a variable patm, specify the schedule label:
+
+.. code-block:: python
+
+    rsk.deriveseapressure(patm=your_patm_vector, schedules="s.CTD")
+
+The length of patm must match the data length of the specified schedule. For per-schedule patm vectors:
+
+.. code-block:: python
+
+    rsk.deriveseapressure(patm=[patm_ctd, patm_odo], schedules=["s.CTD", "s.ODO"])
 
 Data post-processing
 ====================
@@ -110,7 +133,8 @@ optical channels such as chlorophyll-a or turbidity).
 Most RBR instruments designed for profiling are equipped with thermistors that have a time constant of 100 ms, 
 which is "slower" than the conductivity cell. When the time constants are different, salinity will contain spikes 
 at strong gradients. One solution is to "slow down" the conductivity sensor to match the thermistor. In this example dataset, 
-the logger sampled at 6 Hz (found in the :class:`.ScheduleInfo` class using ```rsk.scheduleInfo.samplingperiod()``), 
+the logger sampled at 6 Hz (found in the :class:`.ScheduleInfo` class using ``rsk.scheduleInfo.samplingperiod()`` for the first schedule,
+or ``rsk.scheduleInfos["s.CTD"].samplingperiod()`` for the schedule labelled ``"s.CTD"``),
 so a 5 sample running average provides more than sufficient smoothing to match the time response of the conductivity sensor to the thermistor.
 
 .. code-block:: python
@@ -134,7 +158,7 @@ This can be fixed to some degree by advancing the sensor data in time.
 
 When temperature and conductivity are misaligned, salinity will contain spikes at sharp interfaces and
 a bias in continuously stratified environments. Properly aligning the sensors, together with matching the
-time response, will minimize salinity spiking and bias.
+time response, will minimise salinity spiking and bias.
 
 A common approach to determine the optimal lag is to compute and plot salinity for a range of lags and
 choose the lag (often by eye) with the smallest salinity spikes at sharp temperature interfaces.
@@ -183,7 +207,7 @@ data, removes data when the instrument is profiled slowly near the surface.
     rsk.derivedepth()
     rsk.derivevelocity()
     # Apply the algorithm
-    rsk = RSKremoveloops(threshold = 0.3)
+    rsk.removeloops(threshold=0.3)
 
 .. figure:: /img/post_processing_RemoveLoops.png
     :scale: 70%
@@ -270,21 +294,18 @@ Processed data are represented with thicker lines.
              [fig1,axes1],
              [fig2,axes2],
          )
-    for ax in axes:
-        line = ax.get_lines()[-1]
-        plt.setp(line, linewidth=0.5, marker = "o", markerfacecolor = "w")
-    plt.legend(labels=["Original data","Processed data"])
+    fig
 
 .. figure:: /img/post_processing_compare.png
     :scale: 70%
-    :alt: plot comparison expample
+    :alt: plot comparison example
 
-Visualize data with a 2D plot
+Visualise data with a 2D plot
 =============================
 
 :meth:`.RSK.images` generates a time/depth heat-map of a channel. The x-axis is time; the y-axis is a reference
 channel (default is sea pressure). All the profiles must be evaluated on the same reference channel
-grid, which is accomplished with :meth:`.RSK.binaverage`. The method supports customizable rendering to
+grid, which is accomplished with :meth:`.RSK.binaverage`. The method supports customisable rendering to
 determine the length of the gap shown on the plot. For more details, see :meth:`.RSK.binaverage`.
 
 .. code-block:: python
@@ -311,7 +332,8 @@ also specify additional comments to be placed after the metadata in the file hea
 
     rsk.RSK2CSV(channels = ["depth","temperature","salinity","dissolved_o2_saturation"], profiles= range(0,3), comment= "Hey Jude")
 
-pyRSKtools also has an export method to write Ruskin RSK files (see :meth:`.RSK.RSK2RSK`).
+pyRSKtools also has export methods to write Ruskin RSK files: :meth:`.RSK.RSK2RSK` for EPdesktop schema files,
+or :meth:`.RSK.RSK2RSKFULL` for 3.0.0+ schema files (required for multi-schedule datasets).
 
 Display a summary of all the processing steps
 =============================================
@@ -327,7 +349,7 @@ We recommend reading the:
 
 * `pyRSKtools API reference`_ for detailed pyRSKtools method documentation.
 
-* `pyRSKtools getting started guide`_ for an introduction on how to make a connection to an RSK file via an instantiated :class:`.RSK` class object., make plots, and access the data.
+* `pyRSKtools getting started guide`_ for an introduction on how to make a connection to an RSK file via an instantiated :class:`.RSK` class object, make plots, and access the data.
 
 About this document
 ===================

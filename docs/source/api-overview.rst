@@ -2,7 +2,7 @@
 API overview
 ############
 
-The entire organization of pyRSKtools revolves around the :class:`.RSK` class.
+The entire organisation of pyRSKtools revolves around the :class:`.RSK` class.
 In fact, most (if not all) ancillary classes you will find later in this API reference,
 like those documented in the `Channels <channels.html>`_ and `Datatypes <datatypes.html>`_ sections,
 are used by the :class:`.RSK` class internally.
@@ -13,7 +13,7 @@ RSK attributes
 
 The :class:`.RSK` class has several instance attributes that we have split into three logical
 groups. Logically grouping attributes allows us to explain how those within a group
-relate to one another and how each group differs in utility. Below, we summarize
+relate to one another and how each group differs in utility. Below, we summarise
 each grouping, if you are looking for information about attributes within each group,
 please refer to the :class:`.RSK` class documentation.
 
@@ -45,25 +45,25 @@ are populated by the :meth:`.RSK.readdata` method, they respectively contain dat
 the RSK file and the channel names used to index into said data.
 
 Importantly, computational fields such as :obj:`.RSK.data` are exposed
-as `NumPY <NP_>`_ `structured arrays <SA_>`_. Below we provide a brief overview of
-a few key NumPY concepts to help pyRSKtools users get started, we recommend
-checking out the official `NumPY reference documentation <NRD_>`_ for more information.
+as `NumPy <NP_>`_ `structured arrays <SA_>`_. Below we provide a brief overview of
+a few key NumPy concepts to help pyRSKtools users get started, we recommend
+checking out the official `NumPy reference documentation <NRD_>`_ for more information.
 
-A brief NumPY review
+A brief NumPy review
 ======================
 
-The two key NumPY concepts pyRSKtools users should get familiar with are
+The two key NumPy concepts pyRSKtools users should get familiar with are
 `structured arrays <SA_>`_ and `datetime64 <DT_>`_ objects. 
 
 **Structured arrays:**
 
-The NumPY `structured array <SA_>`_ is a convenient datatype that allows
+The NumPy `structured array <SA_>`_ is a convenient datatype that allows
 users to efficiently store heterogeneous compound/composite data in a way
 that can be easily accessed/indexed via named labels. 
 
 To manually create a structured array, users must specify
 a properly formed `dtype <DTYPE_>`_ argument when creating a standard
-NumPY `array <ARR_>`_ type.
+NumPy `array <ARR_>`_ type.
 
 .. code-block:: python
 
@@ -82,7 +82,7 @@ NumPY `array <ARR_>`_ type.
         ],
     )
 
-The above example creates a structured array with four labeled columns
+The above example creates a structured array with four labelled columns
 and two rows of data. The values along a given column may now be accessed
 by their respective labels, as shown below: 
 
@@ -107,8 +107,8 @@ the row and column name. See the examples below:
     data[0][["conductivity", "pressure"]]   # = (42.784, 9.96)
     data.dtype.names                        # = ('timestamp', 'conductivity', 'temperature', 'pressure')
 
-Given that RSK data consists of multiple samples, each of which havs a fixed number of channels,
-structured arrays become and convenient way to store data in pyRSKtools.
+Given that RSK data consists of multiple samples, each of which has a fixed number of channels,
+structured arrays become a convenient way to store data in pyRSKtools.
 If you were to refer back to our `getting started guide <guides/getting-started-guide.html>`_, 
 you may find it more apparent that a structured array underpins :obj:`.RSK.data` and
 :obj:`.RSK.channelNames` simply returns all the channel (dtype) names of :obj:`.RSK.data`
@@ -118,8 +118,8 @@ you may find it more apparent that a structured array underpins :obj:`.RSK.data`
 **Datetime64 objects:**
 
 In the code examples above, you may have noticed that the `"timestamp"` field
-was given the type `datetime64[ms]`; a NumPY `datetime64 <DT_>`_ object. The
-NumPY `datetime64` is used throughout pyRSKtools for representation, conversion, 
+was given the type `datetime64[ms]`; a NumPy `datetime64 <DT_>`_ object. The
+NumPy `datetime64` is used throughout pyRSKtools for representation, conversion, 
 and processing of any date/time related fields, including the timestamp of each
 sample in :obj:`.RSK.data`.
 

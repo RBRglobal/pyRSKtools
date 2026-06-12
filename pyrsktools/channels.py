@@ -22,6 +22,12 @@ Temperature = Channel(
     units="°C",
     _dbName="Temperature",
 )
+TemperatureCorrected = Channel(
+    shortName="temp09",
+    longName="temperature_corrected",
+    units="°C",
+    _dbName="Temperature Corrected",
+)
 Pressure = Channel(
     shortName="pres24",
     longName="pressure",

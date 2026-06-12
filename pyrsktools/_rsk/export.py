@@ -6,16 +6,84 @@ import numpy as np
 from pathlib import Path
 import os
 from datetime import datetime
+from dataclasses import replace
 import sqlite3
+import shutil
+import unicodedata
+import re
 
 # Module imports
 from pyrsktools.channels import *
 from pyrsktools.datatypes import *
-from pyrsktools.utils import datetime2rsktime
+from pyrsktools.utils import datetime2rsktime, semver2int
 
 if TYPE_CHECKING:
     from typing import TextIO
     from pyrsktools import RSK
+
+
+class SchemaError(Exception):
+    pass
+
+
+def to_plain_text(text):  # type: ignore
+    # Normalize text to decompose characters into base + accents
+    normalized = unicodedata.normalize("NFKD", text)
+    # Remove non-ASCII characters
+    plain_text = normalized.encode("ASCII", "ignore").decode("ASCII")
+    # Remove any additional formatting (optional, e.g., symbols)
+    plain_text = re.sub(r"[^\w\s]", "", plain_text)
+    return plain_text
+
+
+def _measured_derived_to_nature(is_measured: int, is_derived: int) -> Optional[str]:
+    """Convert isMeasured/isDerived flags back to a nature string for v3.2.0 schema.
+
+    Reverse of RSKv320Reader._derive_measured_derived_from_nature().
+    """
+    if is_derived:
+        return "derived"
+    if is_measured:
+        return "measured"
+    return None
+
+
+def _build_channel_insert(cursor: sqlite3.Cursor) -> Tuple[str, Callable]:
+    """Introspect the channel table and return (insert_sql, value_extractor).
+
+    The value_extractor is a callable that takes a Channel and returns
+    a tuple of values matching the INSERT column order.
+    """
+    cursor.execute("PRAGMA table_info(channel)")
+    actual_columns = [row[1] for row in cursor.fetchall()]
+
+    # Map DB column name -> function that extracts the value from a Channel
+    column_to_value = {
+        "id": lambda ch: ch.channelID,
+        "shortName": lambda ch: ch.shortName,
+        "longName": lambda ch: ch._dbName,
+        "unit": lambda ch: ch.units,
+        "longNamePlainText": lambda ch: ch.longNamePlainText,
+        "unitPlainText": lambda ch: (
+            ch.unitsPlainText if ch.unitsPlainText is not None else to_plain_text(ch.units or "")
+        ),
+        "isMeasured": lambda ch: ch.isMeasured,
+        "isDerived": lambda ch: ch.isDerived,
+        "nature": lambda ch: _measured_derived_to_nature(ch.isMeasured, ch.isDerived),
+        "availableGains": lambda ch: ch.availableGains if ch.availableGains is not None else "",
+    }
+
+    # Only include columns we know how to populate
+    matched = [(col, column_to_value[col]) for col in actual_columns if col in column_to_value]
+
+    col_names = ", ".join(col for col, _ in matched)
+    placeholders = ", ".join("?" for _ in matched)
+    insert_sql = f"INSERT INTO channel ({col_names}) VALUES ({placeholders})"
+
+    def value_extractor(channel: Channel) -> Tuple:
+        return tuple(fn(channel) for _, fn in matched)
+
+    return insert_sql, value_extractor
 
 
 def RSK2CSV(
@@ -25,6 +93,7 @@ def RSK2CSV(
     direction: str = "both",
     outputDir: str = ".",
     comment: Optional[str] = None,
+    schedules: Union[str, Collection[str]] = "all",
 ) -> None:
     """Write one or more CSV files of logger data and metadata.
 
@@ -36,13 +105,16 @@ def RSK2CSV(
         direction (str, optional): cast direction of either "up", "down", or "both" for output files. Defaults to "both".
         outputDir (str, optional): directory for output files. Defaults to "." (current working directory).
         comment (str, optional): extra comments to attach to the end of the header. Defaults to None.
+        schedules (Union[str, Collection[str]], optional): schedule label(s) to export.
+            Can be "all", a single label string, or a list of label strings.
+            Defaults to "all", which exports every available schedule.
 
     Outputs channel data and metadata from the :class:`RSK` into one or more CSV files.
     The CSV file header contains logger metadata. The data table starts with a row of variable names and units above each column of channel data.
     If the ``profiles`` number is specified as an argument, then one file will be written for each profile. Furthermore, an extra column called "cast_direction" will be included.
     The column will contain 'd' or 'u' to indicate whether the sample is part of the downcast or upcast, respectively.
 
-    Users can customize which channel, profile for outputs, output directory and comments are attached to the end of the header.
+    Users can customise which channel, profile for outputs, output directory and comments are attached to the end of the header.
 
     Example:
 
@@ -77,91 +149,111 @@ def RSK2CSV(
     currentDate = str(np.datetime64("now"))
     spacing = " " * 4  # Spacing between data columns
 
-    def _createCSVWithMetadata(filename: str) -> TextIO:
-        fd = open(filename, "w")
+    schedule_list = self._resolve_schedules(schedules)
 
-        fd.write("// Creator: RBR Ltd.\n")
-        fd.write(f"// Create time: {currentDate}\n")
-        fd.write(
-            "// Instrument model firmware and serialID: {} {} {}\n".format(
-                self.instrument.model,
-                self.instrument.firmwareVersion,
-                self.instrument.serialID,
+    for scheduleId in schedule_list:
+
+        # Get the target structured arrays
+        data = self.dataArrays[scheduleId - 1]
+        scheduleInfo = self.scheduleInfos[scheduleId - 1]
+
+        def _createCSVWithMetadata(filename: str, scheduleId: int = 1) -> TextIO:
+            fd = open(filename, "w")
+
+            fd.write("// Creator: RBR Ltd.\n")
+            fd.write(f"// Create time: {currentDate}\n")
+            fd.write(
+                "// Instrument model firmware and serialID: {} {} {}\n".format(
+                    self.instrument.model,
+                    self.instrument.firmwareVersion,
+                    self.instrument.serialID,
+                )
             )
-        )
-        fd.write(f"// Sample period: {self.scheduleInfo.samplingperiod()} second\n")
-        fd.write(f"// Processing history:\n")
-        for info in self.logs.values():
-            fd.write(f"//\t{info}\n")
-        if comment is not None:
-            fd.write(f"// Comment: {comment}\n")
+            if self.scheduleNumber != 1:
+                fd.write(f"// Schedule: {scheduleId}\n")
+            if scheduleInfo is not None:
+                fd.write(f"// Sample period: {scheduleInfo.samplingperiod()} second\n")
+            fd.write(f"// Processing history:\n")
+            for info in self.logs.values():
+                fd.write(f"//\t{info}\n")
+            if comment is not None:
+                fd.write(f"// Comment: {comment}\n")
 
-        columnNames = f"\n// timestamp(yyyy-mm-ddTHH:MM:ss.FFF),{spacing}"
-        columnNames += f",{spacing}".join(
-            f"{channelNames[i]}({channelUnits[i]})" for i in range(len(channelNames))
-        )
+            columnNames = f"\n// timestamp(yyyy-mm-ddTHH:MM:ss.FFF),{spacing}"
+            columnNames += f",{spacing}".join(
+                f"{channelNames[i]}({channelUnits[i]})" for i in range(len(channelNames))
+            )
+
+            if profiles is not None:
+                columnNames += f",{spacing}cast_direction"
+            columnNames += "\n"
+
+            fd.write(columnNames)
+
+            return fd
 
         if profiles is not None:
-            columnNames += f",{spacing}cast_direction"
-        columnNames += "\n"
+            # A list of dicts, where each dict has keys for "d", "u", both "d" and "u",
+            # with values being the profiles associated with each direction.
+            # The length of this array is the number of profiles.
+            profileIndicesDictList = []
+            if direction not in {"up", "down", "both"}:
+                raise ValueError(f"Invalid cast direction: {direction}")
 
-        fd.write(columnNames)
+            if direction == "both":
+                upIndices = self.getprofilesindices(profiles, "up", schedule=scheduleId)
+                downIndices = self.getprofilesindices(profiles, "down", schedule=scheduleId)
+                assert len(upIndices) == len(downIndices)
 
-        return fd
+                profileIndicesDictList = [
+                    {"d": downIndices[i], "u": upIndices[i]} for i in range(len(upIndices))
+                ]
+            else:
+                castDirection = "u" if direction == "up" else "d"
+                profileIndicesDictList = [
+                    {castDirection: indices}
+                    for indices in self.getprofilesindices(profiles, direction, schedule=scheduleId)
+                ]
 
-    if profiles is not None:
-        # A list of dicts, where each dict has keys for "d", "u", both "d" and "u",
-        # with values being the profiles associated with each direction.
-        # The length of this array is the number of profiles.
-        profileIndicesDictList = []
-        if direction not in {"up", "down", "both"}:
-            raise ValueError(f"Invalid cast direction: {direction}")
-
-        if direction == "both":
-            upIndices = self.getprofilesindices(profiles, "up")
-            downIndices = self.getprofilesindices(profiles, "down")
-            assert len(upIndices) == len(downIndices)
-
-            profileIndicesDictList = [
-                {"d": downIndices[i], "u": upIndices[i]} for i in range(len(upIndices))
-            ]
-        else:
-            castDirection = "u" if direction == "up" else "d"
-            profileIndicesDictList = [
-                {castDirection: indices} for indices in self.getprofilesindices(profiles, direction)
-            ]
-
-        # Too complicated!
-        for i, profilesDict in enumerate(profileIndicesDictList):
-            outputFilename = Path(self.filename).stem + f"_profile{i}" ".csv"
-            fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}")
-
-            for direction, indices in profilesDict.items():
-                for row in self.data[["timestamp"] + channelNames][indices]:
-                    fd.write(
-                        f",{spacing}".join(str(c) for c in row) + f",{spacing}{direction}" + "\n"
+            # Too complicated!
+            for i, profilesDict in enumerate(profileIndicesDictList):
+                if self.scheduleNumber != 1:
+                    outputFilename = (
+                        Path(self.filename).stem + f"_schedule{scheduleId}_profile{i}" ".csv"
                     )
+                else:
+                    outputFilename = Path(self.filename).stem + f"_profile{i}" ".csv"
+                fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}", scheduleId)
+
+                for castDir, indices in profilesDict.items():
+                    for row in data[["timestamp"] + channelNames][indices]:
+                        fd.write(
+                            f",{spacing}".join(str(c) for c in row) + f",{spacing}{castDir}" + "\n"
+                        )
+
+                fd.close()
+                print(f"Wrote: {outputDir}/{outputFilename}")
+        else:
+            if self.scheduleNumber != 1:
+                outputFilename = Path(self.filename).stem + f"_schedule{scheduleId}" ".csv"
+            else:
+                outputFilename = Path(self.filename).stem + ".csv"
+            fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}", scheduleId)
+
+            for row in data[["timestamp"] + channelNames]:
+                fd.write(f",{spacing}".join(str(c) for c in row) + "\n")
 
             fd.close()
             print(f"Wrote: {outputDir}/{outputFilename}")
-    else:
-        outputFilename = Path(self.filename).stem + ".csv"
-        fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}")
-
-        for row in self.data[["timestamp"] + channelNames]:
-            fd.write(f",{spacing}".join(str(c) for c in row) + "\n")
-
-        fd.close()
-        print(f"Wrote: {outputDir}/{outputFilename}")
 
 
 def _createschema(db: sqlite3.Connection, tableMap: dict) -> None:
     cur = db.cursor()
     for tableName, tableInfo in tableMap.items():
         columns = ", ".join([f"{n} {t}" for n, t in tableInfo["columns"].items()])
-        seperator = "," if len(tableInfo["constraints"]) > 0 else ""
+        separator = "," if len(tableInfo["constraints"]) > 0 else ""
         constraints = " ".join([c for c in tableInfo["constraints"]])
-        query = f"CREATE TABLE {tableName} ({columns} {seperator} {constraints})"
+        query = f"CREATE TABLE {tableName} ({columns} {separator} {constraints})"
         cur.execute(query)
 
     cur.close()
@@ -177,7 +269,10 @@ def _writedata(db: sqlite3.Connection, tableMap: dict, rsk: RSK) -> None:
         columnBinds = ("?, " * (len(tableMap[tableName]["columns"]))).rstrip(", ")
         columnValues = [
             rsk.dbInfo.version,
-            rsk.dbInfo.type,
+            # RSK2RSK writes the EPdesktop data layout, so force the EPdesktop type;
+            # the source's own type (e.g. "full") would otherwise mislabel the
+            # output. 3.0.0+ sources are rejected up front, so this is always v2.
+            "EPdesktop",
         ]
         cur.execute(f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues)
 
@@ -214,16 +309,27 @@ def _writedata(db: sqlite3.Connection, tableMap: dict, rsk: RSK) -> None:
         cur.execute(f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues)
 
     if rsk.channels:
+        updated_channels = [
+            replace(
+                channel,
+                longNamePlainText=(
+                    to_plain_text(channel._dbName)
+                    if channel.longNamePlainText is None
+                    else channel.longNamePlainText
+                ),
+            )
+            for channel in rsk.channels
+        ]
         tableName = "channels"
         columnNames = ", ".join(tableMap[tableName]["columns"].keys())
         columnBinds = ("?, " * (len(tableMap[tableName]["columns"]))).rstrip(", ")
-        for channel in rsk.channels:
+        for channel in updated_channels:
             columnValues = [
                 channel.channelID,
                 channel.shortName,
                 channel._dbName,
                 channel.units,
-                channel._dbName,
+                channel.longNamePlainText,
                 channel.unitsPlainText,
                 channel.isMeasured,
                 channel.isDerived,
@@ -419,6 +525,8 @@ def _writedata(db: sqlite3.Connection, tableMap: dict, rsk: RSK) -> None:
                     region.pressure,
                     region.unit,
                 ]
+            else:
+                continue
 
             columnNames = ", ".join(tableMap[tableName]["columns"].keys())
             columnBinds = ("?, " * (len(tableMap[tableName]["columns"]))).rstrip(", ")
@@ -600,15 +708,69 @@ def _writedata(db: sqlite3.Connection, tableMap: dict, rsk: RSK) -> None:
                 f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues
             )
 
+    # Channels added to this RSK in memory (e.g. via addchannel) are written to
+    # the `channels` and `data` tables, but they have no `instrumentChannels` /
+    # `ranging` row and an empty `label`. Ruskin builds its channel list from
+    # `instrumentChannels`, requires a matching `ranging` row for the display
+    # range, and shows the `label` (which it derives from shortName, clobbering
+    # longName) -- so without these a derived channel is silently hidden. Mirror
+    # an existing channel's metadata here so RSK2RSK output stays Ruskin-visible
+    # without touching addchannel. (RSK2RSKFULL does the equivalent for 3.0.0+.)
+    if rsk.instrumentChannels:
+        covered = {iC.channelID for iC in rsk.instrumentChannels}
+        newChannels = [ch for ch in rsk.channels if ch.channelID not in covered]
+        if newChannels:
+            icInstrumentID = rsk.instrumentChannels[0].instrumentID
+            channelOrder = max(iC.channelOrder for iC in rsk.instrumentChannels)
+            rangingTemplate = rsk.ranging[0] if rsk.ranging else None
+            ranged = {r.channelID for r in rsk.ranging} if rsk.ranging else set()
+            for ch in newChannels:
+                channelOrder += 1
+                # channelStatus = 0 -> visible (not hidden) in Ruskin.
+                cur.execute(
+                    "INSERT OR REPLACE INTO instrumentChannels "
+                    "(instrumentID, channelID, channelOrder, channelStatus) VALUES (?, ?, ?, 0)",
+                    (icInstrumentID, ch.channelID, channelOrder),
+                )
+                # Matching ranging row (joined on channelOrder); mirror an existing
+                # row's instrumentID / mode / gain / availableGains.
+                if rangingTemplate is not None and ch.channelID not in ranged:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO ranging "
+                        "(instrumentID, channelID, channelOrder, mode, gain, availableGains) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            rangingTemplate.instrumentID,
+                            ch.channelID,
+                            channelOrder,
+                            rangingTemplate.mode,
+                            rangingTemplate.gain,
+                            rangingTemplate.availableGains,
+                        ),
+                    )
+                # Show the Ruskin display name (_dbName) rather than the
+                # shortName-derived label.
+                if not ch.label:
+                    cur.execute(
+                        "UPDATE channels SET label = ? WHERE channelID = ?",
+                        (ch._dbName, ch.channelID),
+                    )
+
     if rsk.data.size > 0:
         tableName = "data"
         columnNames = ", ".join(tableMap[tableName]["columns"].keys())
         columnBinds = ("?, " * (len(tableMap[tableName]["columns"]))).rstrip(", ")
         query = f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})"
-
+        channelNames = rsk.channelNames
+        if semver2int(rsk.dbInfo.version) >= semver2int(
+            "3.0.0"
+        ):  # trim unwanted columns in the new 3.0.0 schema
+            channelNames = [
+                name for name in channelNames if name not in {"id", "datasetId", "sampleIndex"}
+            ]
         cur.executemany(
             query,
-            ((datetime2rsktime(data["timestamp"]), *data[rsk.channelNames]) for data in rsk.data),
+            ((datetime2rsktime(data["timestamp"]), *data[channelNames]) for data in rsk.data),
         )
 
     if rsk.processedData.size > 0:
@@ -644,23 +806,19 @@ def RSK2RSK(self: RSK, outputDir: str = ".", suffix: Optional[str] = None) -> st
     This method effectively provides a convenient method for Python users to easily share post-processed RBR logger
     data with others without recourse to CSV, MAT, or ODV files.
 
-    The tables created by this method include:
+    The tables created by this method include (among others):
 
-    * channels
-    * data
-    * dbinfo
-    * deployments
-    * downloads
-    * epochs
-    * errors
-    * events
-    * instruments
-    * region
-    * regionCast
-    * regionComment
-    * regionGeoData
-    * regionProfile
-    * schedules
+    * dbInfo, instruments, deployments, epochs
+    * channels, data, burstData
+    * schedules (continuous, burst, wave, tide, average, directional)
+    * calibrations, coefficients
+    * region, regionCal, regionCast, regionComment, regionExclude, regionGeoData, regionPlateau, regionProfile, regionAtmosphere
+    * instrumentChannels, instrumentSensors, ranging
+    * parameters, parameterKeys, appSettings, power
+
+    Only supports the v2 schema and always writes the EPdesktop format. A 3.0.0+ RSK
+    (which includes every multi-schedule file) raises ``SchemaError``; use
+    :meth:`.RSK.RSK2RSKFULL` to export those, preserving their original schema.
 
     Example:
 
@@ -686,9 +844,416 @@ def RSK2RSK(self: RSK, outputDir: str = ".", suffix: Optional[str] = None) -> st
             f"{outputFilePath} already exists, please revise suffix for a different name."
         )
 
+    if semver2int(self.dbInfo.version) >= semver2int("3.0.0"):
+        raise SchemaError(
+            f"RSK2RSK only supports the v2 schema; this RSK uses schema {self.dbInfo.version}. "
+            f"Use RSK2RSKFULL to export 3.0.0+ files (including all multi-schedule files)."
+        )
+
     tableMap = create_rsk_table_map(self)
     with sqlite3.connect(outputFilePath) as db:
         _createschema(db, tableMap)
         _writedata(db, tableMap, self)
+
+    return outputFilePath.name
+
+
+def RSK2RSKFULL(
+    self: RSK, inputPath: str, outputDir: str = ".", suffix: Optional[str] = None
+) -> str:
+    """Write the current changes in :class:`RSK` instance into a new RSK file, preserving the original schema and all metadata.
+
+    Supports RSK schema version 3.0.0 and 3.2.0. The output file preserves the original schema version
+    (including the data table structure: v3.0.0 uses rowid with id/datasetId/sampleIndex columns,
+    v3.2.0 uses WITHOUT ROWID with a (scheduleId, timestamp) primary key).
+
+    Args:
+        inputPath (str, required): path to the original RSK file the current instance was read from.
+        outputDir (str, optional): directory for output RSK file. Defaults to "." (current working directory).
+        suffix (str, optional): string to append to output rsk file name. Defaults to None (current time in the format of YYYYMMDDTHHMM).
+
+    Returns:
+        str: file name of output RSK file.
+
+    It is designed to store post-processed data in a SQLite file that is readable by Ruskin.
+    The difference between this and RSK2RSK is that this function will retain all the information contained in the original RSK file, while
+    adding changes such as post-processing made during the current session.
+    This function requires the original RSK file to exist when the function is called, and only supports RSK schema version 3.0.0 or higher.
+    As multi-schedule datasets only exist in 3.0.0 and higher RSK files, to export those RSKs RSK2RSKFULL is required.
+
+    This function retains all tables in the original RSK file, but updates the following tables that RSKtools usually changes
+    during post-processing:
+
+    * channel (schema-aware: introspects actual columns, handles both v3.0.0 and v3.2.0)
+    * instrumentChannel (updates labels, inserts rows for new derived channels)
+    * data (all entries in dataArrays for multi-schedule RSK)
+    * region
+    * regionCal
+    * regionCast
+    * regionComment
+    * regionExclude
+    * regionGeoData
+    * regionPlateau
+    * regionProfile
+    * regionAtmosphere
+
+    The dataDownsample* cache tables are dropped during export, while the rows in
+    downsample_caches are deleted (the table itself is retained), as their column
+    structure may no longer match after post-processing. Ruskin regenerates these on open.
+
+
+    Example:
+
+    >>> with RSK("example.rsk") as rsk:
+    ...     rsk.readdata()
+    ...     rsk.derivesalinity()
+    ...     outputfilename = rsk.RSK2RSKFULL(inputPath="example.rsk", outputDir="./users/decide/where", suffix="processed")
+    """
+    from pyrsktools._rsk._table_map import create_rsk_table_map_v300
+
+    inputPath: Path = Path(inputPath)
+    outputDir: Path = Path(outputDir)
+    # Get the name of the currently opened RSK (without the .rsk suffix)
+    name = Path(self.filename).stem
+    # If user did not give us a suffix, make it the current date
+    if not suffix:
+        suffix = datetime.now().strftime("%Y%m%dT%H%M")
+    # Output file name is the current file name plus the suffixes
+    outputFileName: Path = Path(f"{name}_{suffix}.rsk")
+    outputFilePath: Path = outputDir / outputFileName
+
+    if outputFilePath.is_file():
+        raise FileExistsError(
+            f"{outputFilePath} already exists, please revise suffix for a different name."
+        )
+    if not inputPath.is_file():
+        raise FileNotFoundError(
+            f"Original RSK file {inputPath} does not exist, please ensure to specify the original RSK file you opened for this session."
+        )
+
+    if semver2int(self.dbInfo.version) < semver2int("3.0.0"):
+        raise SchemaError(
+            f"Original RSK file schema version {self.dbInfo.version} is below 3.0.0 and not supported."
+        )
+
+    # Copy the original RSK and connect to the database
+    shutil.copy(inputPath, outputFilePath)
+    conn = sqlite3.connect(outputFilePath)
+    cursor = conn.cursor()
+
+    cursor.execute("PRAGMA foreign_keys = OFF")
+
+    tableMap = create_rsk_table_map_v300(self)
+
+    # Clean the channel table
+    cursor.execute("DELETE FROM channel")
+
+    # Create a new list with updated longNamePlainText values
+    updated_channels = [
+        replace(
+            channel,
+            longNamePlainText=(
+                to_plain_text(channel._dbName)
+                if channel.longNamePlainText is None
+                else channel.longNamePlainText
+            ),
+        )
+        for channel in self.channels
+    ]
+
+    # Assign channelOrder to channels that don't have one (new derived channels).
+    # Must happen before _col_index is used for data column naming.
+    max_order = max(
+        (c.channelOrder for c in updated_channels if c.channelOrder is not None),
+        default=0,
+    )
+    final_channels = []
+    for channel in updated_channels:
+        if channel.channelOrder is None:
+            max_order += 1
+            channel = replace(channel, channelOrder=max_order)
+        final_channels.append(channel)
+    updated_channels = final_channels
+
+    # Build schema-aware INSERT from the actual channel table columns
+    insert_sql, value_extractor = _build_channel_insert(cursor)
+
+    channel_col_indices = []
+    for channel in updated_channels:
+        channel_col_indices.append(channel._col_index)
+        cursor.execute(insert_sql, value_extractor(channel))
+
+    # Update instrumentChannel labels for channels that may have been
+    # added or modified during the session (e.g., derived channels).
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='instrumentChannel'")
+    if cursor.fetchone():
+        # Get instrumentId and next channelOrder from existing rows
+        cursor.execute(
+            "SELECT DISTINCT instrumentId FROM instrumentChannel WHERE instrumentId IS NOT NULL LIMIT 1"
+        )
+        instr_row = cursor.fetchone()
+        instrument_id = instr_row[0] if instr_row else 1
+
+        for channel in updated_channels:
+            cursor.execute(
+                "SELECT id FROM instrumentChannel WHERE channelId = ?",
+                (channel.channelID,),
+            )
+            row = cursor.fetchone()
+            if row:
+                cursor.execute(
+                    "UPDATE instrumentChannel SET label = ? WHERE channelId = ?",
+                    (channel.label, channel.channelID),
+                )
+            else:
+                # New derived channel — insert a complete instrumentChannel row
+                cursor.execute(
+                    """INSERT INTO instrumentChannel
+                       (instrumentId, channelId, channelOrder, channelStatus,
+                        label, moduleId, moduleAddress, mode)
+                       VALUES (?, ?, ?, 0, ?, 0, '', '')""",
+                    (instrument_id, channel.channelID, channel.channelOrder, channel.label),
+                )
+
+    # Drop stale downsample cache tables — their channel columns no longer match.
+    cursor.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'dataDownsample%'"
+    )
+    for (tbl,) in cursor.fetchall():
+        cursor.execute(f'DROP TABLE IF EXISTS "{tbl}"')
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='downsample_caches'")
+    if cursor.fetchone():
+        cursor.execute("DELETE FROM downsample_caches")
+
+    # Introspect the original data table schema before dropping it.
+    # v3.0.0 uses: id, datasetId, scheduleId, timestamp, sampleIndex, channel01..N
+    # v3.2.0 uses: timestamp, scheduleId, channel01..N  (WITHOUT ROWID, PK on scheduleId+timestamp)
+    cursor.execute("SELECT sql FROM sqlite_master WHERE name='data'")
+    orig_data_sql = cursor.fetchone()[0]
+    is_without_rowid = "WITHOUT ROWID" in orig_data_sql.upper()
+
+    # Detect column type used for channels (DOUBLE for v3.2.0, REAL for v3.0.0)
+    channel_type = "DOUBLE" if "DOUBLE" in orig_data_sql else "REAL NULL"
+
+    # Build channel columns for the new data table
+    channel_columns = [f"channel{str(idx).zfill(2)}" for idx in sorted(channel_col_indices)]
+    channel_sql = ", ".join([f"{col} {channel_type}" for col in channel_columns])
+
+    # Build channel names ordered by sorted channel col indices to match SQL column order
+    idx_to_name = {c._col_index: c.longName for c in updated_channels}
+    sorted_channel_names = [idx_to_name[idx] for idx in sorted(channel_col_indices)]
+
+    cursor.execute("DROP TABLE IF EXISTS data")
+
+    if is_without_rowid:
+        # v3.2.0 schema: (timestamp, scheduleId, channels...) WITHOUT ROWID
+        create_table_sql = f"""CREATE TABLE data (
+    timestamp INTEGER NOT NULL,
+    scheduleId INTEGER NOT NULL, {channel_sql},
+    PRIMARY KEY (scheduleId, timestamp)
+    ) WITHOUT ROWID"""
+        cursor.execute(create_table_sql)
+
+        insert_cols = ["timestamp", "scheduleId"] + channel_columns
+        columnNames = ", ".join(insert_cols)
+        columnBinds = ", ".join("?" for _ in insert_cols)
+        query = f"INSERT INTO data ({columnNames}) VALUES ({columnBinds})"
+
+        for i in range(1, self.scheduleNumber + 1):
+            schedule_data = self.dataArrays[i - 1]
+            if schedule_data is None:
+                print(f"Warning: Schedule data dataArrays[{i - 1}] does not exist.")
+                continue
+
+            cursor.executemany(
+                query,
+                (
+                    (
+                        datetime2rsktime(data["timestamp"]),
+                        int(data["scheduleId"]),
+                        *[data[channel] for channel in sorted_channel_names],
+                    )
+                    for data in schedule_data
+                ),
+            )
+    else:
+        # v3.0.0 schema: (id, datasetId, scheduleId, timestamp, sampleIndex, channels...)
+        create_table_sql = f"""CREATE TABLE IF NOT EXISTS data (
+        id INTEGER NOT NULL,
+        datasetId INTEGER NOT NULL,
+        scheduleId INTEGER NOT NULL,
+        timestamp BIGINT NOT NULL,
+        sampleIndex INTEGER NULL,
+        {channel_sql},
+    CONSTRAINT FK_SCHEDULE
+        FOREIGN KEY (scheduleId)
+        REFERENCES schedule (id)
+        ON DELETE NO ACTION
+        ON UPDATE NO ACTION,
+    CONSTRAINT FK_DATASET
+        FOREIGN KEY (datasetId)
+        REFERENCES dataset (id)
+        ON DELETE NO ACTION
+        ON UPDATE NO ACTION
+    )"""
+        cursor.execute(create_table_sql)
+        cursor.execute("CREATE INDEX IF NOT EXISTS FK_SCHEDULE_idx ON data (scheduleId ASC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS FK_DATASET_idx ON data (datasetId ASC)")
+
+        insert_cols = [
+            "id",
+            "datasetId",
+            "scheduleId",
+            "timestamp",
+            "sampleIndex",
+        ] + channel_columns
+        columnNames = ", ".join(insert_cols)
+        columnBinds = ", ".join("?" for _ in insert_cols)
+        query = f"INSERT INTO data ({columnNames}) VALUES ({columnBinds})"
+
+        # Use a running row_id offset so ids are globally unique across schedules.
+        row_id_offset = 0
+        for i in range(1, self.scheduleNumber + 1):
+            schedule_data = self.dataArrays[i - 1]
+            if schedule_data is None:
+                print(f"Warning: Schedule data dataArrays[{i - 1}] does not exist.")
+                continue
+
+            cursor.executemany(
+                query,
+                (
+                    (
+                        row_id_offset + row_idx,
+                        int(data["datasetId"]),
+                        int(data["scheduleId"]),
+                        datetime2rsktime(data["timestamp"]),
+                        int(data["sampleIndex"]),
+                        *[data[channel] for channel in sorted_channel_names],
+                    )
+                    for row_idx, data in enumerate(schedule_data, start=1)
+                ),
+            )
+            row_id_offset += len(schedule_data)
+
+    if self.regions:
+        cursor.execute("DELETE FROM region")
+        cursor.execute("DELETE FROM regionCal")
+        cursor.execute("DELETE FROM regionCast")
+        cursor.execute("DELETE FROM regionComment")
+        cursor.execute("DELETE FROM regionExclude")
+        cursor.execute("DELETE FROM regionGeoData")
+        cursor.execute("DELETE FROM regionPlateau")
+        cursor.execute("DELETE FROM regionProfile")
+        cursor.execute("DELETE FROM regionAtmosphere")
+        Cal_id = 0
+        Cast_id = 0
+        Comment_id = 0
+        Exclude_id = 0
+        Geodata_id = 0
+        Plateau_id = 0
+        Profile_id = 0
+        Atmosphere_id = 0
+        for region in self.regions:
+            tableName = "region"
+            columnNames = ", ".join(tableMap[tableName]["columns"].keys())
+            columnBinds = ("?, " * (len(tableMap[tableName]["columns"]))).rstrip(", ")
+            columnValues = [
+                region.regionID,
+                region.datasetID,
+                region.type,
+                datetime2rsktime(region.tstamp1),
+                datetime2rsktime(region.tstamp2),
+                region.label,
+                region.description,
+                region.collapsed,
+            ]
+            cursor.execute(
+                f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues
+            )
+
+            if isinstance(region, RegionCal):
+                tableName = "regionCal"
+                Cal_id += 1
+                columnValues = [
+                    Cal_id,
+                    region.regionID,
+                    region.plateauSize,
+                    region.channelID,
+                    region.sourceID,
+                ]
+            elif isinstance(region, RegionCast):
+                tableName = "regionCast"
+                Cast_id += 1
+                columnValues = [
+                    Cast_id,
+                    region.regionID,
+                    region.regionProfileID,
+                    region.regionType,
+                ]
+            elif isinstance(region, RegionComment):
+                tableName = "regionComment"
+                Comment_id += 1
+                columnValues = [
+                    Comment_id,
+                    region.regionID,
+                    region.content,
+                ]
+            elif isinstance(region, RegionExclude):
+                tableName = "regionExclude"
+                Exclude_id += 1
+                columnValues = [
+                    Exclude_id,
+                    region.regionID,
+                    region.enable,
+                    region.regionType,
+                ]
+            elif isinstance(region, RegionGeoData):
+                tableName = "regionGeoData"
+                Geodata_id += 1
+                columnValues = [
+                    Geodata_id,
+                    region.regionID,
+                    region.latitude,
+                    region.longitude,
+                    getattr(region, "source", None),
+                ]
+            elif isinstance(region, RegionPlateau):
+                tableName = "regionPlateau"
+                Plateau_id += 1
+                columnValues = [
+                    Plateau_id,
+                    region.regionID,
+                    region.regionCalID,
+                    region.refValue,
+                    region.refUnit,
+                ]
+            elif isinstance(region, RegionProfile):
+                tableName = "regionProfile"
+                Profile_id += 1
+                columnValues = [
+                    Profile_id,
+                    region.regionID,
+                ]
+            elif isinstance(region, RegionAtmosphere):
+                tableName = "regionAtmosphere"
+                Atmosphere_id += 1
+                columnValues = [
+                    Atmosphere_id,
+                    region.regionID,
+                    region.pressure,
+                    region.unit,
+                ]
+            else:
+                continue
+
+            columnNames = ", ".join(tableMap[tableName]["columns"].keys())
+            columnBinds = ("?, " * (len(tableMap[tableName]["columns"]))).rstrip(", ")
+            cursor.execute(
+                f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues
+            )
+
+    # Commit the changes and close the connection
+    conn.commit()
+    conn.close()
 
     return outputFilePath.name
