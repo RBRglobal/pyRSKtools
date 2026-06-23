@@ -129,10 +129,14 @@ def _channelsubplots(
                 mask = data["scheduleId"] == schedule_id
                 # Get the colour and line style
                 line_style = line_styles[idx % len(line_styles)]
+                schedule_label = self._schedule_label(schedule_id)
+                legend_label = f"{prettyNames[i]} ({channelUnits[i]})" + (
+                    f" - schedule {schedule_label}" if schedule_label else ""
+                )
                 axes[i].plot(
                     data["timestamp"][mask],
                     data[current_channel][mask],
-                    label=f"{prettyNames[i]} ({channelUnits[i]}) - Schedule {schedule_id}",
+                    label=legend_label,
                     linestyle=line_style,
                     alpha=1,
                 )
@@ -803,7 +807,9 @@ def plotTS(
         data = self.dataArrays[scheduleId - 1]
 
         if data is None:
-            raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+            raise ValueError(
+                f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+            )
 
         profileIndices = {}
         if direction == "both":
@@ -846,9 +852,7 @@ def plotTS(
                         cTMin = min(cTMin, np.min(conservativeTemperature))
                         cTMax = max(cTMax, np.max(conservativeTemperature))
 
-                    schedule_label = (
-                        self.schedules[scheduleId - 1].label if len(schedule_list) > 1 else ""
-                    )
+                    schedule_label = self._schedule_label(scheduleId)
                     cast_label = f"{dir_key}cast {i}" + (
                         f" ({schedule_label})" if schedule_label else ""
                     )

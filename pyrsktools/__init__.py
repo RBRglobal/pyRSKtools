@@ -118,6 +118,8 @@ class RSK:
         _resolve_default_schedule,
         _resolve_default_schedule_pressure,
         _resolve_default_schedule_ct,
+        _schedule_label,
+        _schedule_qualifier,
     )
 
     # Set class methods
@@ -406,7 +408,8 @@ class RSK:
         if 0 <= idx < len(self.dataArrays):
             return self.dataArrays[idx]  # type: ignore
         raise AttributeError(
-            f"Schedule {scheduleId} data has not been read or does not exist. Make sure to read the data first."
+            f"Requested schedule data has not been read or does not exist"
+            f"{self._schedule_qualifier(scheduleId)}. Make sure to read the data first."
         )
 
 

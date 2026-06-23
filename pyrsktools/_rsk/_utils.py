@@ -127,7 +127,9 @@ def channelexists(
     # Determine which data to use based on scheduleId
     data_target = self.dataArrays[scheduleId - 1]
     if data_target is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     # Get the column names from the selected data
     channelNames = data_target.dtype.names if not processedData else self.processedData.dtype.names
@@ -160,7 +162,9 @@ def channelallnan(
         data_array = self.dataArrays[i - 1]
 
         if data_array is None:
-            raise ValueError(f"dataArrays[{i - 1}] does not exist")
+            raise ValueError(
+                f"Requested schedule data does not exist{self._schedule_qualifier(i)}."
+            )
 
         # Check if the channel exists in the data
         if channel_name not in data_array.dtype.names:
@@ -262,7 +266,9 @@ def appendchannel(
     # Get the target structured array
     data_array = self.dataArrays[scheduleId - 1]
     if data_array is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     if self.channelexists(
         channel.longName, scheduleId=scheduleId
@@ -298,7 +304,9 @@ def appendnanchannel(self: RSK, channel: Channel, scheduleList: List[int]) -> No
             data_array = self.dataArrays[i - 1]
 
             if data_array is None:
-                raise ValueError(f"dataArrays[{i - 1}] does not exist")
+                raise ValueError(
+                    f"Requested schedule data does not exist{self._schedule_qualifier(i)}."
+                )
 
             # Append the channel if it does not already exist
             if channel.longName not in data_array.dtype.names:
@@ -558,6 +566,50 @@ def _resolve_default_schedule_ct(self: RSK) -> int:
     )
 
 
+def _schedule_label(self: RSK, scheduleId: int) -> str:
+    """Return the user-facing label for a schedule, or "" when none applies.
+
+    The numeric ``scheduleId`` is internal-only and must never appear in
+    user-facing output. This returns the schedule's ``.label`` only when the
+    file is multi-schedule (``self.scheduleNumber > 1``) and that label is
+    truthy; otherwise it returns an empty string so callers can omit the
+    schedule qualifier entirely. It never falls back to the numeric id.
+
+    Args:
+        scheduleId (int): 1-based internal schedule index.
+
+    Returns:
+        str: the schedule label, or "" when the qualifier should be omitted.
+    """
+    if self.scheduleNumber <= 1:
+        return ""
+    idx = scheduleId - 1
+    if not (0 <= idx < len(self.schedules)):
+        return ""
+    schedule = self.schedules[idx]
+    label = getattr(schedule, "label", None) if schedule is not None else None
+    return label or ""
+
+
+def _schedule_qualifier(self: RSK, scheduleId: int, prep: str = "for") -> str:
+    """Build a schedule qualifier phrase for embedding in user-facing messages.
+
+    Returns ``f" {prep} schedule {label}"`` (note the leading space) when the
+    schedule has a user-facing label and the file is multi-schedule, otherwise
+    returns "" so the surrounding message reads naturally without any qualifier.
+
+    Args:
+        scheduleId (int): 1-based internal schedule index.
+        prep (str, optional): preposition linking the message to the schedule,
+            e.g. "for" or "in". Defaults to "for".
+
+    Returns:
+        str: " {prep} schedule {label}" or "".
+    """
+    label = _schedule_label(self, scheduleId)
+    return f" {prep} schedule {label}" if label else ""
+
+
 def getrefdataset(
     self: RSK,
     channels: Union[str, List[str]],
@@ -742,7 +794,8 @@ def getcombineddataset(
         for schedule_id in schedule_ids:  # type: ignore
             if schedule_id > self.scheduleNumber:
                 raise ValueError(
-                    f"Schedule ID {schedule_id} does not exist. Maximum allowed is {self.scheduleNumber}."
+                    "Requested schedule does not exist. "
+                    "Use RSK.schedules to check available schedule labels."
                 )
 
         # Mask where scheduleId is not in the corresponding schedule_ids list

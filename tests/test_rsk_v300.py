@@ -497,13 +497,15 @@ class TestExport(unittest.TestCase):
                     self.fail(f"RSK2CSV raised on multi-schedule profiles export: {e}")
 
                 csvFiles = [f for f in os.listdir(tmpdir) if f.endswith(".csv")]
-                s1 = [f for f in csvFiles if "schedule1_profile" in f]
-                s2 = [f for f in csvFiles if "schedule2_profile" in f]
+                # Filenames are label-based (sanitized), never numeric. The
+                # fixture's schedule labels are "s.CTD" and "s.ODO" -> "s_CTD"/"s_ODO".
+                s1 = [f for f in csvFiles if "schedule_s_CTD_profile" in f]
+                s2 = [f for f in csvFiles if "schedule_s_ODO_profile" in f]
                 if not s1:
                     self.skipTest("fixture produced no profile CSVs (no profiles detected)")
                 self.assertTrue(
                     s2,
-                    f"schedule 2 profile CSVs missing (direction-shadow regression); got {csvFiles}",
+                    f"schedule s.ODO profile CSVs missing (direction-shadow regression); got {csvFiles}",
                 )
 
     def test_RSK2RSKFULL_regiongeodata(self):
