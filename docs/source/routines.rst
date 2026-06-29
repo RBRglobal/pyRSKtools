@@ -27,3 +27,8 @@ correcttempADCcal
 ================================
 
 .. autofunction:: pyrsktools.routines.correcttempADCcal
+
+vehicledynamiccorrection
+================================
+
+.. autofunction:: pyrsktools.routines.vehicledynamiccorrection
