@@ -36,6 +36,28 @@ def to_plain_text(text):  # type: ignore
     return plain_text
 
 
+def _sanitize_schedule_label(label: str) -> str:
+    """Make a schedule label safe to embed in a filename.
+
+    Replaces every character that is not in ``[A-Za-z0-9_-]`` with an
+    underscore, so e.g. ``"s.CTD"`` becomes ``"s_CTD"``.
+    """
+    return re.sub(r"[^A-Za-z0-9_-]", "_", label)
+
+
+def _schedule_filename_suffix(self: RSK, scheduleId: int) -> str:
+    """Return the per-schedule filename suffix for CSV export, or "".
+
+    For single-schedule files (``scheduleNumber <= 1``) or schedules without a
+    label, returns "" so no schedule qualifier is added (and, for single-schedule
+    files, the legacy un-suffixed filename is preserved). For multi-schedule
+    files with a labelled schedule, returns ``"_schedule_<sanitized_label>"``.
+    The numeric scheduleId is never used in the filename.
+    """
+    label = self._schedule_label(scheduleId)
+    return f"_schedule_{_sanitize_schedule_label(label)}" if label else ""
+
+
 def _measured_derived_to_nature(is_measured: int, is_derived: int) -> Optional[str]:
     """Convert isMeasured/isDerived flags back to a nature string for v3.2.0 schema.
 
@@ -169,8 +191,9 @@ def RSK2CSV(
                     self.instrument.serialID,
                 )
             )
-            if self.scheduleNumber != 1:
-                fd.write(f"// Schedule: {scheduleId}\n")
+            schedule_label = self._schedule_label(scheduleId)
+            if schedule_label:
+                fd.write(f"// Schedule: {schedule_label}\n")
             if scheduleInfo is not None:
                 fd.write(f"// Sample period: {scheduleInfo.samplingperiod()} second\n")
             fd.write(f"// Processing history:\n")
@@ -216,13 +239,9 @@ def RSK2CSV(
                 ]
 
             # Too complicated!
+            scheduleSuffix = _schedule_filename_suffix(self, scheduleId)
             for i, profilesDict in enumerate(profileIndicesDictList):
-                if self.scheduleNumber != 1:
-                    outputFilename = (
-                        Path(self.filename).stem + f"_schedule{scheduleId}_profile{i}" ".csv"
-                    )
-                else:
-                    outputFilename = Path(self.filename).stem + f"_profile{i}" ".csv"
+                outputFilename = Path(self.filename).stem + f"{scheduleSuffix}_profile{i}" ".csv"
                 fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}", scheduleId)
 
                 for castDir, indices in profilesDict.items():
@@ -234,10 +253,8 @@ def RSK2CSV(
                 fd.close()
                 print(f"Wrote: {outputDir}/{outputFilename}")
         else:
-            if self.scheduleNumber != 1:
-                outputFilename = Path(self.filename).stem + f"_schedule{scheduleId}" ".csv"
-            else:
-                outputFilename = Path(self.filename).stem + ".csv"
+            scheduleSuffix = _schedule_filename_suffix(self, scheduleId)
+            outputFilename = Path(self.filename).stem + f"{scheduleSuffix}" ".csv"
             fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}", scheduleId)
 
             for row in data[["timestamp"] + channelNames]:
@@ -1062,7 +1079,9 @@ def RSK2RSKFULL(
         for i in range(1, self.scheduleNumber + 1):
             schedule_data = self.dataArrays[i - 1]
             if schedule_data is None:
-                print(f"Warning: Schedule data dataArrays[{i - 1}] does not exist.")
+                print(
+                    f"Warning: requested schedule data does not exist{self._schedule_qualifier(i)}."
+                )
                 continue
 
             cursor.executemany(
@@ -1116,7 +1135,9 @@ def RSK2RSKFULL(
         for i in range(1, self.scheduleNumber + 1):
             schedule_data = self.dataArrays[i - 1]
             if schedule_data is None:
-                print(f"Warning: Schedule data dataArrays[{i - 1}] does not exist.")
+                print(
+                    f"Warning: requested schedule data does not exist{self._schedule_qualifier(i)}."
+                )
                 continue
 
             cursor.executemany(

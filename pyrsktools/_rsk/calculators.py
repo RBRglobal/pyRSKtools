@@ -144,7 +144,7 @@ def derivesalinity(
 
         self.appendchannel(Salinity, salinity, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Practical Salinity for schedule{scheduleId} derived using {seawaterLibrary} library"
+            f"Practical Salinity derived using {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}"
         )
 
     # assign nan to schedules not calculated for
@@ -215,11 +215,11 @@ def deriveseapressure(
 
         if hasattr(schedule_patm, "__len__"):
             self.appendlog(
-                f"Sea pressure for schedule{scheduleId} calculated using variable atmospheric pressure values."
+                f"Sea pressure calculated using variable atmospheric pressure values{self._schedule_qualifier(scheduleId)}."
             )
         else:
             self.appendlog(
-                f"Sea pressure for schedule{scheduleId} calculated using an atmospheric pressure of {schedule_patm} dbar."
+                f"Sea pressure calculated using an atmospheric pressure of {schedule_patm} dbar{self._schedule_qualifier(scheduleId)}."
             )
 
     # assign nan to schedules not calculated for
@@ -282,7 +282,7 @@ def derivedepth(
 
         self.appendchannel(Depth, depth, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Depth calculated for schedule{scheduleId} using the {seawaterLibrary} library and a latitude of {latitude} degrees"
+            f"Depth calculated using the {seawaterLibrary} library and a latitude of {latitude} degrees{self._schedule_qualifier(scheduleId)}"
         )
 
     # assign nan to schedules not calculated for
@@ -339,7 +339,7 @@ def derivevelocity(
 
         self.appendchannel(Velocity, velocity, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Profiling velocity calculated for schedule{scheduleId} from depth, filtered with a windowLength of {windowLength} samples."
+            f"Profiling velocity calculated from depth, filtered with a windowLength of {windowLength} samples{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -397,7 +397,7 @@ def deriveC25(
 
         self.appendchannel(SpecificConductivity, specificConductivity, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Specific conductivity at 25 degrees Celsius derived for schedule{scheduleId} using a temperature sensitivity coefficient of {alpha} deg C⁻¹."
+            f"Specific conductivity at 25 degrees Celsius derived using a temperature sensitivity coefficient of {alpha} deg C⁻¹{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -526,7 +526,7 @@ def deriveBPR(self: RSK, schedules: Union[str, Collection[str]] = "all") -> None
             self.appendnanchannel(derivedTChannel, schedule_list)
 
             self.appendlog(
-                f"BPR temperature and pressure derived for schedule{scheduleId} from period data."
+                f"BPR temperature and pressure derived from period data{self._schedule_qualifier(scheduleId)}."
             )
 
 
@@ -598,7 +598,7 @@ def _deriveconcentration(
         )
         self.appendchannel(channel, concentration, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"O2 concentration in units of {unit} derived for schedule{scheduleId} from measured O2 saturation."
+            f"O2 concentration in units of {unit} derived from measured O2 saturation{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -670,7 +670,7 @@ def _derivesaturation(
 
         self.appendchannel(DissolvedO2Saturation, saturation, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"O2 saturation in units of {DissolvedO2Saturation.units} derived for schedule{scheduleId} from measured O2 concentration."
+            f"O2 saturation in units of {DissolvedO2Saturation.units} derived from measured O2 concentration{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -805,7 +805,7 @@ def derivebuoyancy(
         self.appendchannel(BuoyancyFrequencySquared, buoyancy, 0, 1, scheduleId=scheduleId)
         self.appendchannel(Stability, stability, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Buoyancy frequency squared and stability for schedule{scheduleId} derived using the {seawaterLibrary} library."
+            f"Buoyancy frequency squared and stability derived using the {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}."
         )
     # assign nan to schedules not calculated for
     self.appendnanchannel(BuoyancyFrequencySquared, schedule_list)
@@ -977,7 +977,7 @@ def derivesigma(
 
         self.appendchannel(DensityAnomaly, densityAnomaly, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Potential density anomal for schedule{scheduleId} derived using the {seawaterLibrary} library."
+            f"Potential density anomal derived using the {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -1059,7 +1059,7 @@ def deriveSA(
 
         self.appendchannel(AbsoluteSalinity, absoluteSalinity, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Absolute salinity for schedule{scheduleId} derived using the {seawaterLibrary} library."
+            f"Absolute salinity derived using the {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -1158,7 +1158,7 @@ def derivetheta(
 
         self.appendchannel(PotentialTemperature, potentialTemperature, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Potential temperature for schedule{scheduleId} derived using the {seawaterLibrary} library."
+            f"Potential temperature derived using the {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -1367,7 +1367,7 @@ def derivesoundspeed(
 
         self.appendchannel(SpeedOfSound, speedOfSound, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Speed of sound for schedule{scheduleId} derived using the {soundSpeedAlgorithm} algorithm."
+            f"Speed of sound derived using the {soundSpeedAlgorithm} algorithm{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -1509,7 +1509,7 @@ def deriveA0A(self: RSK, schedules: Union[str, Collection[str]] = "all") -> None
                 self.appendnanchannel(PressureDrift, schedule_list)
 
             self.appendlog(
-                f"BPR pressure(s) for schedule{scheduleId} corrected for drift using barometer readings."
+                f"BPR pressure(s) corrected for drift using barometer readings{self._schedule_qualifier(scheduleId)}."
             )
 
 

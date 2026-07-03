@@ -77,7 +77,9 @@ def calculateCTlag(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise AttributeError(f"dataArrays[{scheduleId - 1}] does not exist.")
+        raise AttributeError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     if direction not in {"up", "down", "both"}:
         raise ValueError(f"Invalid direction: {direction}")
@@ -87,7 +89,7 @@ def calculateCTlag(
 
     if not scheduleInfo:
         raise ValueError(
-            f"Method not available for RSKs with scheduling mode '{scheduleMode}' in schedule{scheduleId}."
+            f"Method not available for RSKs with scheduling mode '{scheduleMode}'{self._schedule_qualifier(scheduleId, 'in')}."
         )
 
     conductivity = data[Conductivity.longName]
@@ -232,7 +234,9 @@ def alignchannel(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     profileIndices = self.getprofilesindicessortedbycast(
         profiles=profiles, direction=direction, schedule=scheduleId
@@ -316,7 +320,7 @@ def alignchannel(
     self.dataArrays[scheduleId - 1] = data
 
     self.appendlog(
-        f"Channel {channel} in schedule{scheduleId} aligned using lag(s) {','.join(map(str, lags))} and shiftfill {shiftfill}"
+        f"Channel {channel} aligned using lag(s) {','.join(map(str, lags))} and shiftfill {shiftfill}{self._schedule_qualifier(scheduleId, 'in')}"
     )
     self.sortdataid()
 
@@ -490,7 +494,9 @@ def binaverage(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     if direction not in ("up", "down"):
         raise ValueError(f"Invalid direction: {direction}")
@@ -500,7 +506,7 @@ def binaverage(
 
     if not scheduleInfo:
         raise ValueError(
-            f"Method not available for RSKs with scheduling mode '{scheduleMode}' in schedule{scheduleId}."
+            f"Method not available for RSKs with scheduling mode '{scheduleMode}'{self._schedule_qualifier(scheduleId, 'in')}."
         )
 
     binSize = utils.intoarray(binSize)
@@ -594,7 +600,7 @@ def binaverage(
         else [ch.units for ch in self.channels if ch.longName == binBy][0]
     )
     self.appendlog(
-        f"Binned with respect to {binBy} using {boundary} boundaries with {binSize} {unit} bin size in schedule{scheduleId}."
+        f"Binned with respect to {binBy} using {boundary} boundaries with {binSize} {unit} bin size{self._schedule_qualifier(scheduleId, 'in')}."
     )
     # self.sortdataid()
 
@@ -687,7 +693,9 @@ def correcthold(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     profileIndices = self.getprofilesindicessortedbycast(
         profiles=profiles, direction=direction, schedule=scheduleId
@@ -715,7 +723,7 @@ def correcthold(
 
     self.dataArrays[scheduleId - 1] = data
     self.appendlog(
-        f"Zero-order hold corrected for channel(s) {', '.join(channelNames)} in schedule{scheduleId}. Hold points were treated with {action}."
+        f"Zero-order hold corrected for channel(s) {', '.join(channelNames)}{self._schedule_qualifier(scheduleId, 'in')}. Hold points were treated with {action}."
     )
     return holdpts
 
@@ -825,7 +833,9 @@ def despike(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     if action not in ("replace", "interp", "nan"):
         raise ValueError(f"Invalid action to perform on a spike: {action}")
@@ -864,7 +874,7 @@ def despike(
 
     self.dataArrays[scheduleId - 1] = data
     self.appendlog(
-        f"Despiked for channel {channelName} in schedule{scheduleId}. Spike points were treated with {action}."
+        f"Despiked for channel {channelName}{self._schedule_qualifier(scheduleId, 'in')}. Spike points were treated with {action}."
     )
 
     return spikepts
@@ -931,7 +941,9 @@ def smooth(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     if direction not in ("up", "down", "both"):
         raise ValueError(f"Invalid direction: {direction}")
@@ -969,7 +981,7 @@ def smooth(
 
     self.dataArrays[scheduleId - 1] = data
     self.appendlog(
-        f"Smooth for channel(s) {', '.join(channelNames)} in schedule{scheduleId} with the method of {filter}."
+        f"Smooth for channel(s) {', '.join(channelNames)} with the method of {filter}{self._schedule_qualifier(scheduleId, 'in')}."
     )
 
 
@@ -1039,7 +1051,9 @@ def removeloops(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     if direction not in ("up", "down", "both"):
         raise ValueError(f"Invalid direction: {direction}")
@@ -1084,7 +1098,9 @@ def removeloops(
         data[chan][flagIndices] = np.nan
 
     self.dataArrays[scheduleId - 1] = data
-    self.appendlog(f"Remove loops with the threshold of {threshold} m/s. in schedule{scheduleId}")
+    self.appendlog(
+        f"Remove loops with the threshold of {threshold} m/s.{self._schedule_qualifier(scheduleId, 'in')}"
+    )
 
     return list(flagIndices)
 
@@ -1160,7 +1176,9 @@ def trim(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     # If reference is time, ensure times are in ms format to match self.data timestamps
     if reference == "time":
@@ -1284,7 +1302,9 @@ def correctTM(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     scheduleInfo = self.scheduleInfos[scheduleId - 1]
     scheduleMode = self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
@@ -1306,7 +1326,7 @@ def correctTM(
         conductivity[indices[:-1]] += correction[:-1]
 
     self.appendlog(
-        f"Thermal mass correction applied to conductivity in schedule{scheduleId} with alpha = {alpha}, beta = {beta} s^-1, and gamma = {gamma}."
+        f"Thermal mass correction applied to conductivity with alpha = {alpha}, beta = {beta} s^-1, and gamma = {gamma}{self._schedule_qualifier(scheduleId, 'in')}."
     )
 
 
@@ -1412,7 +1432,9 @@ def correcttau(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     scheduleInfo = self.scheduleInfos[scheduleId - 1]
     scheduleMode = self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
@@ -1485,7 +1507,9 @@ def generate2D(
     data = self.dataArrays[scheduleId - 1]
 
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     if len(channelNames) == 0:
         raise ValueError(
@@ -1569,7 +1593,9 @@ def centrebursttimestamp(self: RSK) -> None:
     # Get the target structured array
     data = self.dataArrays[scheduleId - 1]
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     scheduleInfo = self.scheduleInfos[scheduleId - 1]
     if not isinstance(scheduleInfo, (WaveInfo, BurstInfo)):
@@ -1580,7 +1606,7 @@ def centrebursttimestamp(self: RSK) -> None:
 
     self.dataArrays[scheduleId - 1] = data
     self.appendlog(
-        f"Timestamp for wave/burst data in schedule{scheduleId} centred/shifted by {dt} seconds."
+        f"Timestamp for wave/burst data centred/shifted by {dt} seconds{self._schedule_qualifier(scheduleId, 'in')}."
     )
 
 
@@ -1639,7 +1665,9 @@ def correcttempADCcal(
     scheduleId = self._resolve_schedule(schedule)
     data = self.dataArrays[scheduleId - 1]
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     # The resolved schedule (especially "default", which ranks schedules by
     # conductivity then temperature coverage) may not be the one holding `channel`.
@@ -1647,8 +1675,9 @@ def correcttempADCcal(
     # cryptic "no field of name ...".
     if name not in data.dtype.names:
         raise ValueError(
-            f"Channel '{name}' is not present in the resolved schedule "
-            f"(scheduleId={scheduleId}); pass a schedule label whose data contains it."
+            f"Channel '{name}' is not present in the resolved schedule"
+            f"{self._schedule_qualifier(scheduleId)}; "
+            "pass a schedule label whose data contains it."
         )
 
     temperature = data[name].astype(np.float64)
