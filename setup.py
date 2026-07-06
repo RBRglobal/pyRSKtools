@@ -30,7 +30,7 @@ setup(
         "cmocean",
     ],
     extras_require={
-        "dev": ["build", "twine", "black", "mypy", "sphinx", "sphinx-toolbox", "sphinx-paramlinks"],
+        "dev": ["build", "twine", "black", "mypy", "sphinx", "furo", "sphinx-toolbox", "sphinx-paramlinks"],
     },
     include_package_data=True,
     author="RBR",
