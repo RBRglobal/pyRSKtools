@@ -175,6 +175,10 @@ def readdata(
     If you would like to read in only a subsection of the database, the ``t1`` and ``t2`` arguments can be used
     to enter start and end times in the form of a NumPy datetime64 object.
 
+    When ``t1``/``t2`` are not given and the file has no valid deployment/epoch
+    start/end time (e.g. a barometer reference export), the entire data table is
+    read and a ``UserWarning`` is emitted; pass explicit ``t1``/``t2`` to bound the read.
+
     Example:
 
     >>> rsk.readdata()
@@ -836,6 +840,10 @@ def readprocesseddata(
     When a dataset has burst data, the raw high-frequency values reside in the :obj:`RSK.processedData` field.
     This field is composed of one sample for each burst with a timestamp set to be the first value of each burst period;
     the sample is the average of the values during the corresponding burst.
+
+    When ``t1``/``t2`` are not given and the file has no valid deployment/epoch
+    start/end time, the entire processed-data table is read and a ``UserWarning``
+    is emitted; pass explicit ``t1``/``t2`` to bound the read.
 
     Example:
 

@@ -14,6 +14,22 @@ from pyrsktools._rsk.other import _parse_barometer_csv
 from pyrsktools.utils import semver2int
 
 
+def _rsk2rskfull_to(rsk, out_path) -> None:
+    """Export via RSK2RSKFULL to an exact ``out_path`` using the 1.2.0 API.
+
+    RSK2RSKFULL takes the original file as ``inputPath`` and writes to
+    ``outputDir`` with a generated ``<stem>_<suffix>.rsk`` name; this helper
+    runs it into ``out_path``'s directory and renames the result onto
+    ``out_path`` so tests can assert against a fixed path.
+    """
+    out_path = Path(out_path)
+    name = rsk.RSK2RSKFULL(inputPath=rsk.filename, outputDir=out_path.parent.as_posix())
+    produced = out_path.parent / name
+    if out_path.exists():
+        out_path.unlink()
+    produced.replace(out_path)
+
+
 RSK_TESTS_DIR = Path(__file__).parent / "rsks" / "rsktools"
 MARINE_PRE = RSK_TESTS_DIR / "RSK-13583-pre-barometer.rsk"
 MARINE_GOLDEN = RSK_TESTS_DIR / "RSK-13583-golden.rsk"
@@ -269,6 +285,41 @@ class TestSingleScheduleScope(unittest.TestCase):
             self.assertIn(f"'{first_label}'", message)
             self.assertIn("Multiple pressure-bearing schedules", message)
             self.assertIn("left uncorrected", message)
+
+    def test_uncorrected_pressure_schedule_gets_constant_patm_not_nan(self):
+        # RSKTOOLS-482 regression: a SECOND pressure-bearing schedule whose sample
+        # times differ from the corrected schedule's has no barometerData rows, so
+        # the barometer join misses every sample. It must fall back to constant
+        # atmospheric pressure (i.e. left uncorrected) rather than producing an
+        # all-NaN sea pressure for that schedule.
+        from unittest.mock import patch
+
+        with RSK(MARINE_PRE.as_posix()) as rsk:
+            rsk.readdata()
+            self._add_second_pressure_schedule(rsk)
+            # The pressure clone is appended last (the fixture's other schedules
+            # carry no pressure). Shift its timestamps by +1 h so none of them are
+            # keys in barometerData (which is built from the first schedule only).
+            clone_idx = len(rsk.dataArrays) - 1
+            shifted = rsk.dataArrays[clone_idx].copy()
+            shifted["timestamp"] = shifted["timestamp"] + np.timedelta64(1, "h")
+            rsk.dataArrays[clone_idx] = shifted
+            raw_clone = shifted[Pressure.longName].copy()
+
+            ts, p = self._make_tuple_covering(rsk, value=10.10)
+            with patch.object(RSK, "printwarning"):
+                rsk.importbarometer(source=(ts, p))
+            rsk.deriveseapressure()  # patm=None -> barometer path
+
+            sp0 = rsk.dataArrays[0][SeaPressure.longName]
+            sp_clone = rsk.dataArrays[clone_idx][SeaPressure.longName]
+            # corrected schedule: barometer (10.10 dbar) subtracted
+            self.assertTrue(np.all(np.isfinite(sp0)))
+            # uncorrected pressure schedule: finite everywhere its pressure is
+            # finite (constant-patm fallback), NOT all-NaN.
+            finite_p = np.isfinite(raw_clone)
+            self.assertTrue(finite_p.any())
+            self.assertTrue(np.all(np.isfinite(sp_clone[finite_p])))
 
 
 class TestDeriveSeaPressureWithBarometer(unittest.TestCase):
@@ -1061,7 +1112,7 @@ class TestGoldenFixtureParity(unittest.TestCase):
             rsk.readdata()
             rsk.importbarometer(source=str(BAROMETER_CSV))
             rsk.deriveseapressure()
-            rsk.RSK2RSKFULL(out_path.as_posix())
+            _rsk2rskfull_to(rsk, out_path)
 
     def test_byte_parity_with_golden_for_schedule_tables(self):
         import sqlite3
@@ -1182,9 +1233,7 @@ class TestRSK2RSKFULLFullState(unittest.TestCase):
             rsk.importbarometer(source=str(BAROMETER_RSK))
             rsk.deriveseapressure()
             out = Path("/tmp/full_barometer.rsk")
-            if out.exists():
-                out.unlink()
-            rsk.RSK2RSKFULL(out.as_posix())
+            _rsk2rskfull_to(rsk, out)
         conn = sqlite3.connect(out.as_posix())
         self.assertEqual(conn.execute("SELECT version FROM dbInfo").fetchone()[0], "3.3.0")
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM barometer").fetchone()[0], 1)
@@ -1209,9 +1258,7 @@ class TestRSK2RSKFULLEmptyState(unittest.TestCase):
         with RSK(MARINE_PRE.as_posix()) as rsk:
             rsk.readdata()
             out = Path("/tmp/no_barometer.rsk")
-            if out.exists():
-                out.unlink()
-            rsk.RSK2RSKFULL(out.as_posix())
+            _rsk2rskfull_to(rsk, out)
         conn = sqlite3.connect(out.as_posix())
         ver = conn.execute("SELECT version FROM dbInfo").fetchone()[0]
         self.assertEqual(ver, "3.2.0")
@@ -1241,9 +1288,7 @@ class TestRSK2RSKFULLEmptyState(unittest.TestCase):
             rsk.importbarometer(source=str(BAROMETER_RSK))
             rsk.removebarometer()
             out = Path("/tmp/remove_then_write.rsk")
-            if out.exists():
-                out.unlink()
-            rsk.RSK2RSKFULL(out.as_posix())
+            _rsk2rskfull_to(rsk, out)
         conn = sqlite3.connect(out.as_posix())
         ver = conn.execute("SELECT version FROM dbInfo").fetchone()[0]
         self.assertEqual(ver, "3.2.0")
@@ -1659,7 +1704,7 @@ class TestSL4RuskinGoldenParity(unittest.TestCase):
             rsk.derivedepth()
         # Leading underscore marks a scratch output, not a committed fixture.
         cls.out = cls._tmp / "_sl4_ours.rsk"
-        rsk.RSK2RSKFULL(cls.out.as_posix())
+        _rsk2rskfull_to(rsk, cls.out)
         rsk.close()
 
     def test_structural_tables_byte_identical(self):

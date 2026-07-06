@@ -196,7 +196,7 @@ def addchannel(
     units: str = "unknown",
     isMeasured: int = 0,
     isDerived: int = 0,
-    schedule: str = "default",
+    schedule: Union[str, int] = "default",
     shortName: Optional[str] = None,
 ) -> None:
     """Add a new channel with a defined channel name and unit. If the new channel already
@@ -213,9 +213,10 @@ def addchannel(
         units (str, optional): unit of the added channel. Defaults to "unknown".
         isMeasured (int, optional): whether the added channel is directly measured. Defaults to 0.
         isDerived (int, optional): whether the added channel is derived from other channels. Defaults to 0.
-        schedule (str, optional): which schedule to add data to. For multi-schedule files,
-            an explicit schedule label must be provided (e.g., ``"s.CTD"``).
-            Defaults to "default", which auto-resolves to the single available schedule.
+        schedule (Union[str, int], optional): which schedule to add data to. For multi-schedule files,
+            an explicit schedule label must be provided (e.g., ``"s.CTD"``); a 1-based integer
+            schedule id is also accepted. Defaults to "default", which auto-resolves to the single
+            available schedule.
         shortName (str, optional): channel-type short name for the new channel. Defaults to None;
             a known channel keeps its registered type, and an unknown one gets a generic count
             type (``"cnt_00"``) unless a short name is given (e.g. to inherit a source channel's type).

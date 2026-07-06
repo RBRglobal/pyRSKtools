@@ -1007,7 +1007,7 @@ def find_inair_windows_auto(
     >= MIN_POINTS.
 
     ``air`` and ``water`` are boolean masks (same length as ``time_s``); build them
-    with :func:`salinity_air_water_masks` or :func:`pressure_air_water_masks`.
+    with :func:`salinity_air_water_masks`.
     """
     air = np.asarray(air, dtype=bool)
     water = np.asarray(water, dtype=bool)

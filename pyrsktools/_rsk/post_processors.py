@@ -1808,7 +1808,9 @@ def inairO2calibration(
     scheduleId = self._resolve_schedule(schedule)
     data = self.dataArrays[scheduleId - 1]
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
     names = data.dtype.names
 
     # --- O2 channels: saturation (preferred for the gain) and/or concentration ---
