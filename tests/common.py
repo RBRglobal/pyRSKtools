@@ -27,6 +27,16 @@ _RSK_FILES_EXCLUDE: FrozenSet[str] = frozenset(
         "RBRbarometer_partial.rsk",
         "RSK-13583-pre-barometer.rsk",
         "RSK-13583-golden.rsk",
+        # RSKTOOLS-465 barometer fixtures (used by test_rsk_barometer via explicit
+        # paths). Excluded from the generic open/read sweep — they are barometer
+        # sources/marine pairs, and baro_sl3_corrected is schema 2.19.0 which has
+        # no reader yet.
+        "baro_sl3_uncorrected_EPd_2.18.2.rsk",
+        "baro_sl3_corrected_EPd_2.19.0.rsk",
+        "baro_sl3_source_full_3.2.0.rsk",
+        "baro_sl4_uncorrected_full_3.3.0.rsk",
+        "baro_sl4_corrected_full_3.3.0.rsk",
+        "baro_sl4_source_full_3.2.0.rsk",
     }
 )
 _CSV_FILES_EXCLUDE: FrozenSet[str] = frozenset({"barometer-partial.csv"})

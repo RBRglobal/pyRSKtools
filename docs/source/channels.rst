@@ -32,7 +32,11 @@ BprCorrectedPressure
 
 BarometerPressure
 ====================================
-.. autoclass:: pyrsktools.channels.BarometerPressure 
+.. autoclass:: pyrsktools.channels.BarometerPressure
+
+AtmosphericPressure
+====================================
+.. autoclass:: pyrsktools.channels.AtmosphericPressure
 
 BprTemperature
 ====================================

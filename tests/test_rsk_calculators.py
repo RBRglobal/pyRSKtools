@@ -960,6 +960,15 @@ class TestCalculators(unittest.TestCase):
                 np.allclose(pyG, 9.8 * np.ones(np.shape(pyG)), atol=1e-01, equal_nan=True)
             )
 
+    def test_deriveseapressure_no_barometer_unchanged(self):
+        # Regression for RSKTOOLS-465: with no barometer attached, behaviour matches today.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            self.assertIsNone(rsk.barometer)
+            rsk.deriveseapressure()
+            # SeaPressure column exists with default-patm subtraction
+            self.assertIn(SeaPressure.longName, rsk.data.dtype.names)
+
 
 if __name__ == "__main__":
     unittest.main()

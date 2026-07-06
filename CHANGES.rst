@@ -2,6 +2,15 @@
 Changelog
 ##########
 
+Release 1.3.0
+==============================
+
+(unreleased)
+
+* Added barometric correction of sea pressure: ``RSK.importbarometer`` loads an atmospheric-pressure series (from a barometer ``.rsk``, a ``.csv``, a measured pressure channel of the same RSK, or an in-memory ``(timestamps_utc_ns, pressures_dbar)`` tuple) and attaches it to the marine RSK; ``RSK.deriveseapressure`` (called without ``patm``) then subtracts it for a corrected sea pressure, and ``RSK.removebarometer`` reverts to the constant atmospheric pressure. Marine samples outside the barometer's coverage take the nearest reading held constant.
+* A barometer attached to an RSK on disk is read back by ``RSK(...)``; ``RSK.RSK2RSKFULL`` (v3) and ``RSK.RSK2RSK`` (v2) persist it on export.
+* Eligible files are schema 3.2.0+, or 2.18.2/2.19.0 with dbType ``full``/``live``/``EPdesktop``.
+
 Release 1.2.0
 ==============================
 

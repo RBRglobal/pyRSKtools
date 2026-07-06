@@ -210,6 +210,40 @@ class GeoData:
 
 
 @dataclass(frozen=True)
+class Barometer:
+    """
+    Attributes:
+        id (int): Defaults to None.
+        serialId (str): Defaults to None.
+        name (str): Defaults to None.
+        sourceFile (str): Defaults to None.
+        importTimestamp (int): Defaults to None.
+    """
+
+    id: int = None
+    serialId: str = None
+    name: str = None
+    sourceFile: str = None
+    importTimestamp: int = None
+
+
+@dataclass(frozen=True)
+class BarometerData:
+    """
+    Attributes:
+        id (int): Defaults to None.
+        barometerId (int): Defaults to None.
+        timestamp (int): Defaults to None.
+        pressure (float): Defaults to None.
+    """
+
+    id: int = None
+    barometerId: int = None
+    timestamp: int = None
+    pressure: float = None
+
+
+@dataclass(frozen=True)
 class Channel:
     """
     Attributes:
@@ -606,12 +640,69 @@ class InstrumentChannel:
         channelID (int): Defaults to None.
         channelOrder (int): Defaults to None.
         channelStatus (int): Defaults to None.
+        activeCalibrationId (int): Defaults to None.
+        label (str): Defaults to None.
+        moduleId (int): Defaults to None.
+        moduleAddress (str): Defaults to None.
+        mode (str): Defaults to None.
+        gain (float): Defaults to None.
     """
 
     instrumentID: int = None
     channelID: int = None
     channelOrder: int = None
     channelStatus: int = None
+    activeCalibrationId: int = None
+    label: str = None
+    moduleId: int = None
+    moduleAddress: str = None
+    mode: str = None
+    gain: float = None
+
+
+@dataclass(frozen=True)
+class ChannelGroup:
+    """One row of the v3.2.0+ ``channelGroup`` table.
+
+    Attributes:
+        id (int): Defaults to None.
+        label (str): Defaults to None.
+    """
+
+    id: int = None
+    label: str = None
+
+
+@dataclass(frozen=True)
+class ChannelGroupChannel:
+    """One row of the v3.2.0+ ``channelGroupChannel`` table linking a
+    channelGroup to an instrumentChannel.
+
+    Attributes:
+        id (int): Defaults to None.
+        channelGroupId (int): Defaults to None.
+        instrumentChannelId (int): Defaults to None.
+    """
+
+    id: int = None
+    channelGroupId: int = None
+    instrumentChannelId: int = None
+
+
+@dataclass(frozen=True)
+class ScheduleChannelGroup:
+    """One row of the v3.2.0+ ``scheduleChannelGroup`` table linking a schedule
+    to a channelGroup.
+
+    Attributes:
+        id (int): Defaults to None.
+        scheduleId (int): Defaults to None.
+        channelGroupId (int): Defaults to None.
+    """
+
+    id: int = None
+    scheduleId: int = None
+    channelGroupId: int = None
 
 
 @dataclass(frozen=True)

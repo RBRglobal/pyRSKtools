@@ -14,6 +14,7 @@ from pyrsktools.datatypes import *
 from pyrsktools.channels import *
 from pyrsktools import utils
 from pyrsktools.readers import RSKFullReader
+from pyrsktools._rsk._utils import _lookup_parameter, _read_offset_from_utc_ms
 
 if TYPE_CHECKING:
     from pyrsktools import RSK
@@ -160,7 +161,9 @@ def deriveseapressure(
 
     Args:
         patm: atmospheric pressure for calculating sea pressure.
-            None (default) auto-detects from instrument parameters, or uses 10.1325 dbar.
+            None (default) applies the imported barometer's per-sample pressure when one
+            is attached (see :meth:`.RSK.importbarometer`); otherwise auto-detects from
+            instrument parameters, or uses 10.1325 dbar.
             A single float is applied to all schedules. A 1-D collection of floats provides
             variable patm for a single schedule (length must match that schedule's data length;
             error if multiple schedules selected). A list of collections provides one patm vector
@@ -198,8 +201,42 @@ def deriveseapressure(
     else:
         data_list = [self.data]
 
-    # Resolve patm into a per-schedule list
-    patm_per_schedule = _resolve_patm(self, patm, schedule_list, data_list)
+    used_barometer = False
+    if patm is None and self.barometer is not None and len(self.barometerData) > 0:
+        # Build per-schedule patm vectors from self.barometerData by joining on
+        # the same key used when the barometer was imported:
+        #   key = data['timestamp'].astype('int64') + marine_offset_ms
+        # datetime64[ms].astype('int64') is already in milliseconds — no
+        # truncation needed.  _read_offset_from_utc_ms applies the correct sign
+        # (OFFSET_FROM_UTC = -4 → correction = +14 400 000 ms).
+        used_barometer = True
+        marine_offset_ms = _read_offset_from_utc_ms(self)
+        bdata_by_ts = {bd.timestamp: bd.pressure for bd in self.barometerData}
+        patm_per_schedule: List[Union[float, npt.NDArray]] = []
+        for data in data_list:
+            native_ms = data["timestamp"].astype("int64")
+            key_arr = native_ms + marine_offset_ms
+            # Schedules without measured pressure (e.g. a chlorophyll-only schedule
+            # whose pressure column is all NaN) have no barometerData rows.
+            # ``.get(k, nan)`` yields NaN patm there, which propagates to NaN
+            # seapressure — the correct outcome for a schedule that doesn't
+            # actually carry pressure.
+            patm_vec = np.array(
+                [bdata_by_ts.get(int(k), np.nan) for k in key_arr.tolist()],
+                dtype="float64",
+            )
+            patm_per_schedule.append(patm_vec)
+    else:
+        if patm is None and self.barometer is not None:
+            # A barometer is attached but barometerData is empty (e.g. a partial
+            # or hand-edited file): fall back to the constant-atmosphere path
+            # rather than emitting all-NaN sea pressure.
+            self.printwarning(
+                "A barometer is attached but barometerData is empty; deriving sea "
+                "pressure with constant atmospheric pressure instead."
+            )
+        # Resolve patm into a per-schedule list (original path)
+        patm_per_schedule = _resolve_patm(self, patm, schedule_list, data_list)
 
     # Compute for each schedule
     for data, scheduleId, schedule_patm in zip(data_list, schedule_list, patm_per_schedule):
@@ -213,7 +250,11 @@ def deriveseapressure(
 
         self.appendchannel(SeaPressure, seapressure, 0, 1, scheduleId=scheduleId)
 
-        if hasattr(schedule_patm, "__len__"):
+        if used_barometer:
+            schedule_label = self.schedules[scheduleId - 1].label if self.scheduleNumber > 1 else ""
+            schedule_tag = f" for schedule {schedule_label}" if schedule_label else ""
+            self.appendlog(f"Sea pressure{schedule_tag} derived using imported barometer")
+        elif hasattr(schedule_patm, "__len__"):
             self.appendlog(
                 f"Sea pressure calculated using variable atmospheric pressure values{self._schedule_qualifier(scheduleId)}."
             )

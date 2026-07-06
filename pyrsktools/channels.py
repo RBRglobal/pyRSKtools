@@ -76,6 +76,12 @@ BarometerTemperature = Channel(
     units="°C",
     _dbName="Barometer temperature",
 )
+AtmosphericPressure = Channel(
+    shortName="pres002",
+    longName="atmospheric_pressure",
+    units="dbar",
+    _dbName="Atmospheric pressure",
+)
 Salinity = Channel(
     shortName="sal_00",
     longName="salinity",

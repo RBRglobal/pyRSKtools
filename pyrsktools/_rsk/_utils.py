@@ -827,3 +827,84 @@ def sortdataid(self: RSK) -> None:
                 cumulative_id += num_rows
 
                 self.dataArrays[schedule - 1] = data
+
+
+# ---------------------------------------------------------------------------
+# RSKTOOLS-465 helpers — generic enough to live alongside the rest of _utils.
+# Used by both other.py (importbarometer / removebarometer) and calculators.py
+# (deriveseapressure when a barometer is attached).
+# ---------------------------------------------------------------------------
+
+
+def _lookup_parameter(rsk: "RSK", key: str, default: Any = None) -> Any:
+    """Look up a value from rsk.parameterKeys by key name.
+
+    Returns the raw string from ``parameterKeys`` when the key is present,
+    otherwise returns *default* (any type — callers commonly pass a numeric
+    fallback that they then ``float()`` into a measurement).
+    """
+    for pk in rsk.parameterKeys or []:
+        if pk.key == key:
+            return pk.value
+    return default
+
+
+def _read_setting_direct(rsk: "RSK", key: str, default: Any = None) -> Any:
+    """Read a value directly from the SQLite ``setting`` table.
+
+    Used when ``parameterKeys`` is empty (v3.x RSK files that store settings
+    in the ``setting`` table rather than ``parameterKey``).  Returns *default*
+    if the table or key does not exist.
+    """
+    try:
+        db = rsk._reader._db
+        row = db.cursor().execute("SELECT value FROM setting WHERE key = ?", (key,)).fetchone()
+        if row is not None:
+            return row[0]
+    except Exception:
+        pass
+    return default
+
+
+def _read_offset_from_utc_ms(rsk: "RSK", override_hours: Optional[float] = None) -> int:
+    """Return milliseconds to add to stored timestamps to get true UTC ms.
+
+    RBR instruments store timestamps in local time when OFFSET_FROM_UTC != 0.
+    If OFFSET_FROM_UTC = -4 (instrument set to EDT = UTC-4), stored timestamps
+    are 4 hours behind UTC, so the correction is +4h = +14400000 ms.
+
+    Args:
+        rsk: RSK instance to read OFFSET_FROM_UTC from.
+        override_hours: Use this value instead of auto-detecting.  Follows
+            the OFFSET_FROM_UTC sign convention (negative = west of UTC).
+
+    Returns:
+        Milliseconds to add to stored timestamps to get true UTC ms.
+    """
+    if override_hours is not None:
+        raw = float(override_hours)
+    else:
+        # Try parameterKeys first, then fall back to the setting table.
+        raw_str = _lookup_parameter(rsk, "OFFSET_FROM_UTC")
+        if raw_str is None:
+            raw_str = _read_setting_direct(rsk, "OFFSET_FROM_UTC")
+        if raw_str is None:
+            return 0
+        raw = float(raw_str)
+    # UTC = local - OFFSET_FROM_UTC  →  correction_ms = -OFFSET_FROM_UTC * 3600000
+    return int(-raw * 3_600_000)
+
+
+def _schedule_has_pressure(data_array: np.ndarray) -> bool:
+    """Return True if *data_array* carries actual pressure samples.
+
+    pyRSKtools' structured-array layout exposes every channel column on every
+    schedule's dataArray; columns that the schedule's channelGroup does not
+    populate are all NaN. We treat such schedules as not carrying pressure so
+    that the barometer is only applied to schedules that actually measure it.
+    """
+    from ..channels import Pressure
+
+    if Pressure.longName not in (data_array.dtype.names or ()):
+        return False
+    return bool(np.isfinite(data_array[Pressure.longName]).any())

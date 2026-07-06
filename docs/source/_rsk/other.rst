@@ -36,3 +36,11 @@ getregionsbytypes
 =================
 
 .. automethod:: pyrsktools.RSK.getregionsbytypes
+
+
+Barometric correction
+=========================
+
+.. automethod:: pyrsktools.RSK.importbarometer
+
+.. automethod:: pyrsktools.RSK.removebarometer

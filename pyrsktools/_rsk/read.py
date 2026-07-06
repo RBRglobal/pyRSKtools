@@ -97,7 +97,17 @@ def open(self: RSK) -> None:
     self.appSettings = self._reader.appSettings()
     self.ranging = self._reader.ranging()
     self.regions = self._reader.regions()
+    self._load_barometer_from_disk()
     self.instrumentChannels = self._reader.instrumentChannels()
+    # v3.2.0+ schedule/channel-group linkage tables. Older readers don't
+    # implement these — fall back to empty lists rather than failing.
+    for attr, method_name in (
+        ("channelGroups", "channelGroups"),
+        ("channelGroupChannels", "channelGroupChannels"),
+        ("scheduleChannelGroups", "scheduleChannelGroups"),
+    ):
+        method = getattr(self._reader, method_name, None)
+        setattr(self, attr, method() if callable(method) else [])
     self.instrumentSensors = self._reader.instrumentSensors()
     self.diagnosticsChannels = self._reader.diagnosticsChannels()
     self.diagnosticsData = self._reader.diagnosticsData()
@@ -982,3 +992,36 @@ def close(self: RSK) -> None:
         self._db.close()
         self._db = None
         self._reader = None
+
+
+def _load_barometer_from_disk(self: "RSK") -> None:
+    """Populate self.barometer / self.barometerData from the barometer /
+    barometerData tables when both exist. Gated on table presence, not schema
+    version, so it loads Ruskin's v2 2.19.0 files as well as v3 3.3.0+; a no-op
+    when the tables are absent (e.g. 2.18.2 / 3.2.0)."""
+    db = self._reader._db
+    tables = {
+        row[0] for row in db.cursor().execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "barometer" not in tables or "barometerData" not in tables:
+        return
+    row = (
+        db.cursor()
+        .execute("SELECT id, serialId, name, sourceFile, importTimestamp FROM barometer LIMIT 1")
+        .fetchone()
+    )
+    if row is None:
+        return
+    self.barometer = Barometer(
+        id=row[0],
+        serialId=row[1],
+        name=row[2],
+        sourceFile=row[3],
+        importTimestamp=row[4],
+    )
+    self.barometerData = [
+        BarometerData(id=r[0], barometerId=r[1], timestamp=r[2], pressure=r[3])
+        for r in db.cursor().execute(
+            "SELECT id, barometerId, timestamp, pressure FROM barometerData ORDER BY id"
+        )
+    ]
