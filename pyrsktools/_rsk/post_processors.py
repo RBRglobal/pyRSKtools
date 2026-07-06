@@ -19,6 +19,10 @@ from pyrsktools.utils import semver2int
 # Aliased so it does not collide with the post-processor method of the same name below.
 from pyrsktools.routines import correcttempADCcal as _adc_self_cal_routine
 
+# Routines + helpers backing the inairO2calibration method.
+from pyrsktools import routines
+from pyrsktools._rsk import _utils
+
 if TYPE_CHECKING:
     from pyrsktools import RSK
 
@@ -1708,3 +1712,293 @@ def correcttempADCcal(
         f"temperature_corrected: removed periodic A2D self-calibration outliers from "
         f"{name} ({int(mask.sum())} samples) via correcttempADCcal."
     )
+
+
+def inairO2calibration(
+    self: RSK,
+    humidity: Any = None,
+    patm: Any = None,
+    window_start: Any = None,
+    schedule: str = "default",
+) -> None:
+    """Calibrate an ODO sensor from in-air data and add corrected ODO channels.
+
+    Locates in-air window(s), computes the salinity-uncompensated (S = 0) optode
+    reading there, derives a calibration gain (constant, or a time-dependent linear
+    drift fit when supported by >= 3 windows), applies it across the **full** record, and
+    adds the corrected ODO channel(s) (``dissolved_o2_saturation_corrected`` and/or
+    ``dissolved_o2_concentration_corrected``). The gain is also written to the RSK log.
+
+    The numerical gain calculation lives in the standalone
+    :func:`pyrsktools.routines.inairO2calibration` routine; this method is the
+    RSK-aware wrapper.
+
+    **In-air reading (S = 0).** When a saturation channel is present it is used: %
+    saturation is salinity-independent, so it converts straight to the S = 0
+    concentration. Otherwise the concentration channel is un-compensated for the
+    firmware salinity/pressure correction (:meth:`.RSK.deriveO2` is used to create a
+    concentration channel for the *output* when only saturation exists and salinity is
+    available).
+
+    **Window selection.** If ``window_start`` is omitted, the first in-air window is
+    auto-detected from salinity (a **salinity channel is required** for this). If
+    ``window_start`` is given, 5 samples are taken from each timestamp (no salinity
+    needed); with a salinity channel those points are validated to be in air (S = 0)
+    and rejected otherwise. With no conductivity/salinity channel the concentration is
+    un-compensated assuming the firmware's no-CTD salinity (PSAL = 35), and a warning
+    is emitted that the points cannot be confirmed to be in air.
+
+    Args:
+        humidity (float | list, optional): relative humidity in %. A scalar broadcasts
+            to every window; a list of length > 1 must equal the number of windows.
+            Defaults to ``None``, in which case **80 %** is assumed (see Caution).
+        patm (float | list, optional): atmospheric pressure in dbar. A scalar broadcasts
+            to every window; a list of length > 1 must equal the number of windows.
+            Defaults to ``None``, in which case **10.1325 dbar** (1 standard atmosphere)
+            is assumed (see Caution).
+        window_start (np.datetime64 | list, optional): start timestamp(s) of the in-air
+            window(s), in the same time base as the RSK's sample timestamps -- i.e.
+            **UTC** ``np.datetime64`` (RBR records timestamps in UTC); a local-time value
+            would select the wrong samples. Each given timestamp selects the 5 samples
+            after it. Defaults to ``None``, in which case a single in-air window is
+            auto-detected from salinity (which then requires a salinity channel).
+        schedule (str, optional): label of the schedule to operate on. Defaults to
+            "default", which selects the schedule with the most non-NaN conductivity
+            data, then temperature, and falls back to schedule 1 if neither channel is
+            present.
+
+    Caution:
+        If ``patm`` and/or ``humidity`` are not provided, the defaults
+        ``patm = 10.1325 dbar`` and ``humidity = 80 %`` are used. These are rough
+        stand-ins and degrade the calibration: accuracy is dominated by ``patm`` -- a
+        ~10 mbar (0.1 dbar) error shifts corrected O2 by ~3 µmol/L -- and humidity has a
+        smaller but real effect (~0.25 µmol/L per 5 %). Supply real barometer / reanalysis
+        ``patm`` **and** a measured/reanalysis ``humidity`` whenever possible rather than
+        relying on the defaults.
+
+    Raises:
+        ValueError: if no O2 channel is present; if ``window_start`` is omitted but
+            there is no salinity channel; if no valid in-air window is found (or, with
+            ``window_start`` + salinity, the points are not in air); if a selected window
+            has no usable (finite, non-zero) O2 data, so its gain is non-finite; or if
+            ``patm``/``humidity`` list lengths do not match the window count.
+
+    Example (CTD present -- auto-detect the in-air window from salinity):
+
+    >>> rsk.readdata()
+    ... rsk.deriveseapressure()
+    ... rsk.derivesalinity()                 # salinity must be populated for auto-detection
+    ... rsk.inairO2calibration(humidity=80, patm=10.1325)
+    ... corrected = rsk.data["dissolved_o2_concentration_corrected"]
+
+    Example (ODO only, no CTD -- no salinity channel): auto-detection is unavailable, so
+    pass the in-air window start time(s) explicitly; the O2 is un-compensated assuming
+    PSAL = 35.
+
+    >>> import numpy as np
+    >>> rsk.readdata()
+    ... rsk.inairO2calibration(
+    ...     humidity=80,
+    ...     patm=10.1325,
+    ...     window_start=np.datetime64("2021-10-30T00:59:08"),   # UTC start of an in-air period
+    ... )
+    ... corrected = rsk.data["dissolved_o2_saturation_corrected"]
+    """
+    self.dataexistsorerror()
+    scheduleId = self._resolve_schedule(schedule)
+    data = self.dataArrays[scheduleId - 1]
+    if data is None:
+        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+    names = data.dtype.names
+
+    # --- O2 channels: saturation (preferred for the gain) and/or concentration ---
+    has_sat = DissolvedO2Saturation.longName in names
+    has_conc = DissolvedO2Concentration.longName in names
+    if not has_sat and not has_conc:
+        raise ValueError(
+            "inairO2calibration requires a dissolved O2 saturation or concentration channel."
+        )
+
+    # Without a saturation channel the gain is computed from the concentration channel,
+    # which comp2uncomp leaves in the channel's own units and the routine then treats as
+    # µmol/L (Garcia-Gordon solubility). A mg/L or ml/L concentration channel would give a
+    # dimensionally wrong gain, so require µmol/L on that path.
+    if not has_sat:
+        conc_units = next(
+            (c.units for c in self.channels if c.longName == DissolvedO2Concentration.longName),
+            "",
+        )
+        if conc_units.strip().lower().replace("µ", "u").replace("μ", "u") != "umol/l":
+            raise ValueError(
+                f"inairO2calibration from a concentration channel requires µmol/L units "
+                f"(got {conc_units!r}); provide a saturation channel, or a concentration "
+                f"channel in µmol/L."
+            )
+
+    # --- salinity (optional) ---
+    # Used to locate in-air windows (auto-detection) and, on the concentration path, to
+    # remove the firmware salinity compensation. Absent => no conductivity (ODO without a
+    # CTD): window_start is required, the points cannot be verified to be in air, and
+    # concentration is un-compensated assuming the firmware's no-CTD salinity (PSAL = 35).
+    has_sal = Salinity.longName in names
+    salinity = data[Salinity.longName].astype(np.float64) if has_sal else None
+    if not has_sal:
+        warnings.warn(
+            "inairO2calibration: no salinity/conductivity channel - window_start is "
+            "required, the selected points cannot be verified to be in air, and (on the "
+            f"concentration path) the O2 is un-compensated assuming PSAL = {_utils.NO_CTD_PSAL:g}.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    # --- optode temperature (shortName-based selection) ---
+    optode_long = None
+    for c in self.channels:
+        if c.shortName in _utils.OPTODE_TEMP_SHORTNAMES and c.longName in names:
+            optode_long = c.longName
+            break
+    if optode_long is None:
+        raise ValueError(
+            "no optode-temperature channel found (expected a shortName in "
+            f"{sorted(_utils.OPTODE_TEMP_SHORTNAMES)})."
+        )
+    odotemp = data[optode_long].astype(np.float64)
+    if not np.isfinite(odotemp).any():
+        raise ValueError(f"optode-temperature channel '{optode_long}' is entirely NaN.")
+
+    # --- absolute pressure (Pressure, not sea pressure), optional ---
+    # Only used by comp2uncomp's pressure term on the concentration path. If the file
+    # has no pressure channel, fall back to P = Patm (in air P ~ Patm anyway), which
+    # makes the pressure factor Fcp = 1 (no pressure compensation to remove).
+    has_pres = Pressure.longName in names
+    abs_pressure = data[Pressure.longName].astype(np.float64) if has_pres else None
+
+    sat = data[DissolvedO2Saturation.longName].astype(np.float64) if has_sat else None
+    conc = data[DissolvedO2Concentration.longName].astype(np.float64) if has_conc else None
+
+    # --- time in elapsed seconds ---
+    time_s = (data["timestamp"] - data["timestamp"][0]) / np.timedelta64(1, "s")
+
+    # --- window detection ---
+    if window_start is None:
+        # Auto-detection needs salinity to locate the in-air window and confirm S = 0.
+        if salinity is None:
+            raise ValueError(
+                "inairO2calibration auto-detection requires a salinity channel; "
+                "pass window_start to calibrate without one."
+            )
+        air_mask, water_mask = _utils.salinity_air_water_masks(salinity)
+        windows = _utils.find_inair_windows_auto(air_mask, water_mask, time_s)
+    else:
+        starts = np.atleast_1d(np.asarray(window_start))
+        ws_seconds = (starts - data["timestamp"][0]) / np.timedelta64(1, "s")
+        # With a salinity channel, validate the user's points are in air (S = 0); without
+        # one, trust the timestamps and un-compensate the concentration as PSAL = 35.
+        user_air = _utils.salinity_air_water_masks(salinity)[0] if salinity is not None else None
+        windows = _utils.find_inair_windows_user(time_s, ws_seconds, air=user_air)
+    n_windows = len(windows)
+    patm_list = _broadcast_param(patm, 10.1325, n_windows, "patm")
+    rh_list = _broadcast_param(humidity, 80.0, n_windows, "humidity")
+
+    # --- per-window gain via the routine ---
+    # The salinity-uncompensated (S = 0) concentration the routine needs comes from
+    # saturation (salinity-independent) when available, else by un-compensating the
+    # concentration channel; see _utils.inair_uncompensated_concentration.
+    per_window_gain = []
+    per_window_time = []
+    for k, idx in enumerate(windows):
+        conc_uncomp = _utils.inair_uncompensated_concentration(
+            sat[idx] if sat is not None else None,
+            conc[idx] if conc is not None else None,
+            odotemp[idx],
+            abs_pressure[idx] if abs_pressure is not None else patm_list[k],
+            salinity[idx] if salinity is not None else None,
+            patm_list[k],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # wrapper handles un-compensation
+            gain, *_ = routines.inairO2calibration(
+                conc_uncomp, odotemp[idx], patm_list[k], rh_list[k]
+            )
+        per_window_gain.append(gain)
+        per_window_time.append(float(np.nanmean(time_s[idx])))
+
+    # A window with no usable (finite, non-zero) O2 yields a non-finite gain; fail loudly
+    # rather than silently writing all-NaN/all-inf corrected channels.
+    bad = [
+        round(per_window_time[i], 1) for i, gv in enumerate(per_window_gain) if not np.isfinite(gv)
+    ]
+    if bad:
+        raise ValueError(
+            f"in-air calibration produced a non-finite gain for window(s) near t={bad} s; "
+            "those windows have no usable (finite, non-zero) O2 data."
+        )
+
+    model = _utils.fit_gain(np.array(per_window_gain), np.array(per_window_time))
+
+    # --- apply the gain to the full series and add the corrected channel(s) ---
+    def _add_corrected(values: npt.NDArray, src_long: str, corrected: Channel) -> None:
+        # Reuse the source channel's shortName/units; fall back to the corrected
+        # channel's own defaults if the source channel is somehow absent.
+        src = next((c for c in self.channels if c.longName == src_long), None)
+        self.addchannel(
+            values,
+            corrected.longName,
+            units=(src.units if src else corrected.units),
+            shortName=(src.shortName if src else corrected.shortName),
+            isMeasured=0,
+            isDerived=1,
+            schedule=scheduleId,
+        )
+
+    added = []
+    if sat is not None:
+        _add_corrected(
+            _utils.apply_gain(model, sat, time_s),
+            DissolvedO2Saturation.longName,
+            DissolvedO2SaturationCorrected,
+        )
+        added.append(DissolvedO2SaturationCorrected.longName)
+    # Correct concentration: use the native channel, or derive one from saturation when
+    # a salinity channel is present (deriveO2 needs salinity).
+    if conc is None and sat is not None and has_sal:
+        self.deriveO2(toDerive="concentration", unit="µmol/l", schedules=schedule)
+        data = self.dataArrays[scheduleId - 1]
+        if DissolvedO2Concentration.longName in data.dtype.names:
+            conc = data[DissolvedO2Concentration.longName].astype(np.float64)
+    if conc is not None:
+        _add_corrected(
+            _utils.apply_gain(model, conc, time_s),
+            DissolvedO2Concentration.longName,
+            DissolvedO2ConcentrationCorrected,
+        )
+        added.append(DissolvedO2ConcentrationCorrected.longName)
+
+    if model[0] == "constant":
+        gain_msg = f"gain={model[1]:.5f} (constant)"
+    else:
+        slope, intercept = cast(Tuple[float, float], model[1])
+        gain_msg = f"gain(t)={slope:.3e}*t+{intercept:.5f} (linear drift)"
+    self.appendlog(
+        f"{' / '.join(added)}: in-air ODO calibration over {n_windows} window(s) "
+        f"via inairO2calibration; {gain_msg}."
+    )
+
+
+def _broadcast_param(value: Any, default: float, n_windows: int, name: str) -> List[float]:
+    """Resolve a patm/humidity argument to a length-n_windows list.
+
+    None -> default broadcast; scalar (len 1) -> broadcast; a list of length > 1
+    must equal n_windows, else ValueError.
+    """
+    if value is None:
+        return [default] * n_windows
+    arr = np.atleast_1d(np.asarray(value, dtype=float))
+    if arr.size == 1:
+        return [float(arr[0])] * n_windows
+    if arr.size != n_windows:
+        raise ValueError(
+            f"{name} has {arr.size} values but {n_windows} in-air window(s) were used; "
+            f"pass a scalar (broadcast) or exactly {n_windows} values."
+        )
+    return [float(v) for v in arr]

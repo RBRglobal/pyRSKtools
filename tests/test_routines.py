@@ -5,11 +5,21 @@ These are self-contained: each routine is a standalone array-in/array-out
 function, so the tests build synthetic numpy data and need no .rsk fixtures.
 """
 import unittest
+import warnings
 
 import numpy as np
 
+import importlib
+
 from pyrsktools import routines
 from pyrsktools.routines import correcttempADCcal
+from pyrsktools.routines import inairO2calibration
+
+# The package re-exports the FUNCTION `inairO2calibration`, which shadows the
+# submodule of the same name on attribute access; grab the real module from the
+# import system so the conversion helpers (e.g. `_saturation_solubility`) stay
+# reachable as `inair_mod`.
+inair_mod = importlib.import_module("pyrsktools.routines.inairO2calibration")
 
 
 def _series(n_minutes=10, hz=1, base=10.0):
@@ -121,6 +131,90 @@ class TestCorrectADCSelfCalibrationOutlier(unittest.TestCase):
         self.assertTrue(callable(routines.correcttempADCcal))
         self.assertIs(routines.correcttempADCcal, correcttempADCcal)
         self.assertRegex(correcttempADCcal.__version__, r"^\d+\.\d+\.\d+$")
+
+
+class TestInairO2Conversions(unittest.TestCase):
+    def test_water_vapor_pressure_at_20C_S0(self):
+        # Weiss & Price (1980) saturated water-vapour pressure at 20 C, S=0.
+        ph2o = inair_mod.water_vapor_pressure(20.0, 0.0)
+        self.assertAlmostEqual(float(ph2o), 23.36, delta=0.1)  # mbar
+
+    def test_o2ctoO2p_air_saturated_water_is_air_pO2(self):
+        # If concentration equals the air-equilibrium solubility at (T,S),
+        # the partial pressure is XO2*(P_ATM_STD - pH2O).
+        T, S = 20.0, 0.0
+        sol = inair_mod._saturation_solubility(T, S)
+        po2 = inair_mod.O2ctoO2p(sol, T, S, 0.0)
+        expected = inair_mod.XO2 * (inair_mod.P_ATM_STD - inair_mod.water_vapor_pressure(T, S))
+        self.assertAlmostEqual(float(po2), float(expected), places=6)
+
+    def test_o2ctoO2s_air_saturated_water_is_100pct(self):
+        T, S = 20.0, 0.0
+        sol = inair_mod._saturation_solubility(T, S)
+        o2sat = inair_mod.O2ctoO2s(sol, T, S, 0.0)
+        self.assertAlmostEqual(float(o2sat), 100.0, places=6)
+
+
+class TestInairO2Calibration(unittest.TestCase):
+    def _air_equilibrium_inputs(self, n=20, T=20.0):
+        # Concentration = air-equilibrium solubility at (T, S=0); with patm=10.1325
+        # dbar (1013.25 mbar) and RH=100, po2_air == optode pO2 => gain ~ 1.
+        sol = inair_mod._saturation_solubility(T, 0.0)
+        o2 = np.full(n, float(sol))
+        temp = np.full(n, T)
+        return o2, temp
+
+    def test_gain_unity_for_air_equilibrium(self):
+        o2, temp = self._air_equilibrium_inputs()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            gain, conc_c, sat_c, gseries, po2air = inairO2calibration(o2, temp, 10.1325, 100.0)
+        self.assertAlmostEqual(gain, 1.0, places=6)
+        self.assertEqual(gseries.shape, o2.shape)
+        self.assertEqual(po2air.shape, o2.shape)
+        np.testing.assert_allclose(conc_c, gain * o2)
+
+    def test_gain_scales_inversely_with_concentration(self):
+        o2, temp = self._air_equilibrium_inputs()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            g1, *_ = inairO2calibration(o2, temp, 10.1325, 100.0)
+            g2, *_ = inairO2calibration(2.0 * o2, temp, 10.1325, 100.0)
+        self.assertAlmostEqual(g2, g1 / 2.0, places=6)
+
+    def test_emits_salinity_warning(self):
+        o2, temp = self._air_equilibrium_inputs()
+        with self.assertWarns(UserWarning):
+            inairO2calibration(o2, temp, 10.1325, 100.0)
+
+    def test_scalar_patm_humidity_broadcast(self):
+        o2, temp = self._air_equilibrium_inputs(n=5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            gain, *_ = inairO2calibration(o2, temp, np.full(5, 10.1325), np.full(5, 100.0))
+        self.assertAlmostEqual(gain, 1.0, places=6)
+
+    def test_length_mismatch_raises(self):
+        o2, temp = self._air_equilibrium_inputs(n=10)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with self.assertRaises(ValueError):
+                inairO2calibration(o2, temp[:5], 10.1325, 100.0)
+            with self.assertRaises(ValueError):
+                inairO2calibration(o2, temp, [10.1, 10.2, 10.3], 100.0)
+
+    def test_input_not_mutated(self):
+        o2, temp = self._air_equilibrium_inputs()
+        o2_before = o2.copy()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            inairO2calibration(o2, temp, 10.1325, 100.0)
+        np.testing.assert_array_equal(o2, o2_before)
+
+    def test_namespace_and_version(self):
+        self.assertTrue(callable(routines.inairO2calibration))
+        self.assertIs(routines.inairO2calibration, inairO2calibration)
+        self.assertEqual(inairO2calibration.__version__, "1.0.0")
 
 
 if __name__ == "__main__":

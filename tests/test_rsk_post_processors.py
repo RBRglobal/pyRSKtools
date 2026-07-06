@@ -14,10 +14,16 @@ import numpy as np
 from pyrsktools import RSK, utils
 from pyrsktools import channels
 from pyrsktools._rsk.read import getprofilesindices
+from pyrsktools._rsk import _utils
 from pyrsktools.channels import *
+from pyrsktools.channels import (
+    DissolvedO2ConcentrationCorrected,
+    DissolvedO2SaturationCorrected,
+)
 from pyrsktools.datatypes import *
 from common import RSK_FILES, RSK_FILES_PROFILING
 from common import MATLAB_RSK, GOLDEN_RSK, MATLAB_RSK_MOOR, BPR_RSK
+from common import INAIR_ODO_RSK
 from common import (
     readMatlabFile,
     readMatlabChannelDataByName,
@@ -629,6 +635,228 @@ class TestPostProcessors(unittest.TestCase):
                 rsk.derivedepth()
                 rsk.derivevelocity()
                 _ = rsk.removeloops(threshold=0.1)
+
+
+class TestCorrectedO2Channels(unittest.TestCase):
+    def test_corrected_channel_longnames_and_units(self):
+        self.assertEqual(
+            DissolvedO2ConcentrationCorrected.longName, "dissolved_o2_concentration_corrected"
+        )
+        self.assertEqual(DissolvedO2ConcentrationCorrected.units, "µmol/l")
+        self.assertEqual(
+            DissolvedO2SaturationCorrected.longName, "dissolved_o2_saturation_corrected"
+        )
+        self.assertEqual(DissolvedO2SaturationCorrected.units, "%")
+
+
+class TestInairHelpers(unittest.TestCase):
+    def test_comp2uncomp_zero_salinity_atm_pressure_is_identity(self):
+        # At S=0 and P=Patm, Fcs=Fcp=1 => uncompensated == compensated.
+        o2 = np.array([250.0, 251.0, 252.0])
+        out = _utils.comp2uncomp(
+            salinity=np.zeros(3),
+            optode_temperature=np.full(3, 20.0),
+            abs_pressure=np.full(3, 10.1325),
+            o2comp=o2,
+            patm=10.1325,
+        )
+        np.testing.assert_allclose(out, o2)
+
+    def test_comp2uncomp_positive_salinity_increases_value(self):
+        # Removing salinity compensation (Fcs<1 for S>0) divides => larger value.
+        o2 = np.array([250.0])
+        out = _utils.comp2uncomp(
+            salinity=np.array([35.0]),
+            optode_temperature=np.array([20.0]),
+            abs_pressure=np.array([10.1325]),
+            o2comp=o2,
+            patm=10.1325,
+        )
+        self.assertGreater(float(out[0]), 250.0)
+
+    def test_inair_conc_saturation_branch_ignores_salinity(self):
+        # Saturation present => conc = sat/100 * solubility(Topt, 0); salinity unused.
+        from pyrsktools.routines.inairO2calibration import _saturation_solubility
+
+        sat = np.array([97.0, 98.0])
+        topt = np.array([15.0, 15.0])
+        out = _utils.inair_uncompensated_concentration(
+            sat, None, topt, np.array([10.1, 10.1]), None, 10.1325
+        )
+        np.testing.assert_allclose(out, sat / 100.0 * _saturation_solubility(topt, 0.0))
+
+    def test_inair_conc_uses_psal35_when_no_salinity(self):
+        # Concentration path, no salinity => un-compensate assuming PSAL=35 (real work),
+        # vs S=0 which is the identity.
+        conc = np.array([250.0])
+        topt = np.array([15.0])
+        p = np.array([10.1325])
+        out35 = _utils.inair_uncompensated_concentration(None, conc, topt, p, None, 10.1325)
+        out0 = _utils.inair_uncompensated_concentration(
+            None, conc, topt, p, np.array([0.0]), 10.1325
+        )
+        self.assertAlmostEqual(float(out0[0]), 250.0)  # S=0 => identity
+        self.assertGreater(float(out35[0]), 250.0)  # PSAL=35 removes salinity comp
+
+    def test_inair_conc_requires_an_o2_channel(self):
+        with self.assertRaises(ValueError):
+            _utils.inair_uncompensated_concentration(
+                None, None, np.array([15.0]), np.array([10.1]), None, 10.1325
+            )
+
+    def test_find_windows_auto_takes_run_before_water(self):
+        # idx 0..149 in air (S=0, 150 s at 1 Hz), 150.. in water (S=35). The air
+        # run spans > 60 s, so the equilibration lead-in is genuinely dropped
+        # (idx 0..59), the remainder is subsampled to >= MIN_SAMPLE_GAP_S (2 s)
+        # spacing, and the last <=10 of the spaced points are kept. On 1 Hz data
+        # that keeps every other sample, so the final point is 148 (149 is a
+        # < 2 s near-duplicate dropped by the subsample).
+        n = 200
+        S = np.full(n, 35.0)
+        S[:150] = 0.0
+        t = np.arange(n, dtype=float)  # 1 Hz => seconds
+        air, water = _utils.salinity_air_water_masks(S)
+        windows = _utils.find_inair_windows_auto(air, water, t)
+        self.assertEqual(len(windows), 1)
+        win = windows[0]
+        self.assertTrue(np.all(S[win] < _utils.S_AIR))
+        self.assertEqual(win.size, _utils.MAX_AUTO_POINTS)  # 10 points kept
+        self.assertGreaterEqual(win.size, _utils.MIN_POINTS)
+        self.assertEqual(int(win[-1]), 148)  # last spaced point before the water entry at 150
+        self.assertTrue(np.all(np.diff(t[win]) >= _utils.MIN_SAMPLE_GAP_S))  # >= 2 s apart
+        self.assertGreaterEqual(float(t[win[0]] - t[0]), _utils.EQUILIBRATION_S)  # lead-in dropped
+
+    def test_find_windows_auto_too_few_points_raises(self):
+        n = 70
+        S = np.full(n, 35.0)
+        t = np.arange(n, dtype=float)
+        S[:61] = 0.0  # air for 0..60 s; after 60 s drop only idx 60 (t>=60) remains -> <5
+        S[61:] = 35.0
+        air, water = _utils.salinity_air_water_masks(S)
+        with self.assertRaises(ValueError):
+            _utils.find_inair_windows_auto(air, water, t)
+
+    def test_find_windows_auto_treats_nan_salinity_as_air(self):
+        # In air, conductivity ~ 0 so TEOS-10 salinity is NaN, not < 1. NaN must
+        # count as in-air or the in-air window is missed entirely.
+        n = 200
+        S = np.full(n, 35.0)
+        S[:150] = np.nan  # in air: salinity undefined
+        t = np.arange(n, dtype=float)
+        air, water = _utils.salinity_air_water_masks(S)
+        windows = _utils.find_inair_windows_auto(air, water, t)
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(int(windows[0][-1]), 148)  # 1 Hz subsampled to 2 s: last spaced point
+        self.assertEqual(windows[0].size, _utils.MAX_AUTO_POINTS)
+
+    def test_find_windows_user_takes_5_from_timestamp(self):
+        # User path: MIN_POINTS samples starting at the timestamp, subsampled to
+        # >= MIN_SAMPLE_GAP_S (2 s). On 1 Hz data that is every other sample, so
+        # the first 5 spaced points from t=100 are 100, 102, 104, 106, 108.
+        n = 200
+        t = np.arange(n, dtype=float)
+        windows = _utils.find_inair_windows_user(t, np.array([100.0]))
+        self.assertEqual(len(windows), 1)
+        np.testing.assert_array_equal(windows[0], np.array([100, 102, 104, 106, 108]))
+        self.assertTrue(np.all(np.diff(t[windows[0]]) >= _utils.MIN_SAMPLE_GAP_S))
+
+    def test_find_windows_user_validates_salinity_is_zero(self):
+        # With a salinity mask, a window whose points are not in-air is rejected.
+        n = 200
+        S = np.full(n, 35.0)  # all in water
+        t = np.arange(n, dtype=float)
+        air, _ = _utils.salinity_air_water_masks(S)
+        with self.assertRaises(ValueError):
+            _utils.find_inair_windows_user(t, np.array([100.0]), air=air)
+
+    def test_find_windows_user_no_salinity_skips_validation(self):
+        # Without a salinity mask, the 5 samples are taken on trust (no validation).
+        n = 200
+        t = np.arange(n, dtype=float)
+        windows = _utils.find_inair_windows_user(t, np.array([100.0]), air=None)
+        self.assertEqual(windows[0].size, _utils.MIN_POINTS)
+
+    def test_find_windows_user_too_few_samples_raises(self):
+        n = 103
+        t = np.arange(n, dtype=float)
+        with self.assertRaises(ValueError):
+            _utils.find_inair_windows_user(t, np.array([100.0]))  # only 3 samples remain
+
+    def test_fit_gain_single_window_is_constant(self):
+        model = _utils.fit_gain(np.array([1.05]), np.array([100.0]))
+        self.assertEqual(model[0], "constant")
+        self.assertAlmostEqual(model[1], 1.05)
+
+    def test_fit_gain_two_windows_falls_back_to_mean(self):
+        # 2 windows cannot support a significance test (zero residual dof) -> mean.
+        model = _utils.fit_gain(np.array([1.0, 1.2]), np.array([0.0, 100.0]))
+        self.assertEqual(model[0], "constant")
+        self.assertAlmostEqual(model[1], 1.1)
+
+    def test_fit_gain_clean_linear_drift_accepted(self):
+        t = np.array([0.0, 100.0, 200.0, 300.0, 400.0])
+        g = 1.0 + 1e-4 * t  # perfectly linear, strong slope
+        model = _utils.fit_gain(g, t)
+        self.assertEqual(model[0], "linear")
+        slope, intercept = model[1]
+        self.assertAlmostEqual(slope, 1e-4, places=8)
+        self.assertAlmostEqual(intercept, 1.0, places=6)
+
+    def test_fit_gain_noisy_falls_back_to_mean(self):
+        t = np.array([0.0, 100.0, 200.0, 300.0, 400.0])
+        g = np.array([1.0, 1.3, 0.9, 1.4, 1.05])  # no real trend
+        model = _utils.fit_gain(g, t)
+        self.assertEqual(model[0], "constant")
+
+    def test_apply_gain_constant_and_linear(self):
+        value = np.array([100.0, 200.0])
+        t = np.array([0.0, 100.0])
+        np.testing.assert_allclose(_utils.apply_gain(("constant", 1.1), value, t), 1.1 * value)
+        np.testing.assert_allclose(
+            _utils.apply_gain(("linear", (1e-3, 1.0)), value, t),
+            (1.0 + 1e-3 * t) * value,
+        )
+
+
+class TestInairO2CalibrationWrapper(unittest.TestCase):
+    # This EcoCTD fixture begins with > 1 min in air (conductivity ~ 0, so the
+    # derived salinity there is NaN, which the detector treats as in-air) before
+    # the first water entry, so auto-detection finds a valid in-air window.
+
+    def test_adds_corrected_channels_and_logs(self):
+        with RSK(INAIR_ODO_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.derivesalinity()
+            rsk.inairO2calibration(humidity=80.0, patm=10.1325)  # auto-detect window
+            names = rsk.data.dtype.names
+            self.assertIn("dissolved_o2_concentration_corrected", names)
+            self.assertIn("dissolved_o2_saturation_corrected", names)
+            corr = rsk.data["dissolved_o2_saturation_corrected"].astype(float)
+            raw = rsk.data["dissolved_o2_saturation"].astype(float)
+            # The corrected channel is a finite, positive rescaling of the raw one.
+            finite = np.isfinite(corr) & np.isfinite(raw) & (raw != 0)
+            self.assertTrue(finite.any())
+            ratio = corr[finite] / raw[finite]
+            self.assertTrue(np.all(ratio > 0))
+            self.assertTrue(np.allclose(ratio, ratio[0]))  # constant gain (single window)
+            self.assertAlmostEqual(float(ratio[0]), 1.0, delta=0.5)  # gain near unity in air
+            self.assertTrue(any("inairO2calibration" in e for e in rsk.logs.values()))
+
+    def test_missing_salinity_raises(self):
+        with RSK(INAIR_ODO_RSK.as_posix()) as rsk:
+            rsk.readdata()  # no derivesalinity
+            with self.assertRaises(ValueError):
+                rsk.inairO2calibration(humidity=80.0, patm=10.1325)
+
+    def test_patm_list_longer_than_windows_raises(self):
+        with RSK(INAIR_ODO_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.derivesalinity()
+            with self.assertRaises(ValueError):
+                # auto-detect finds 1 window but two patm values are given -> error
+                rsk.inairO2calibration(humidity=80.0, patm=[10.1, 10.2])
 
 
 if __name__ == "__main__":

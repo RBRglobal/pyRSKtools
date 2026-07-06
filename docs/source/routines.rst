@@ -27,3 +27,8 @@ correcttempADCcal
 ================================
 
 .. autofunction:: pyrsktools.routines.correcttempADCcal
+
+inairO2calibration
+================================
+
+.. autofunction:: pyrsktools.routines.inairO2calibration

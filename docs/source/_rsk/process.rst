@@ -186,3 +186,9 @@ correcttempADCcal
 .. automethod:: pyrsktools.RSK.correcttempADCcal
 
 
+inairO2calibration
+----------------------------------
+
+.. automethod:: pyrsktools.RSK.inairO2calibration
+
+

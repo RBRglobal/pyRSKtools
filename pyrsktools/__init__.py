@@ -76,6 +76,7 @@ class RSK:
         correctTM,
         correcttau,
         correcttempADCcal,
+        inairO2calibration,
         generate2D,
         centrebursttimestamp,
     )

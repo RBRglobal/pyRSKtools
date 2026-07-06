@@ -118,6 +118,18 @@ DissolvedO2Saturation = Channel(
     units="%",
     _dbName="Dissolved O₂ saturation",
 )
+DissolvedO2ConcentrationCorrected = Channel(
+    shortName="doxy27",
+    longName="dissolved_o2_concentration_corrected",
+    units="µmol/l",
+    _dbName="Dissolved O₂ concentration corrected",
+)
+DissolvedO2SaturationCorrected = Channel(
+    shortName="doxy13",
+    longName="dissolved_o2_saturation_corrected",
+    units="%",
+    _dbName="Dissolved O₂ saturation corrected",
+)
 BuoyancyFrequencySquared = Channel(
     shortName="buoy00",
     longName="buoyancy_frequency_squared",

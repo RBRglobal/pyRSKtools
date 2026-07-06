@@ -7,5 +7,6 @@ scientific libraries (numpy / scipy); any exotic dependency is pulled in only
 when a core function actually calls the routine.
 """
 from .correcttempADCcal import correcttempADCcal
+from .inairO2calibration import inairO2calibration
 
-__all__ = ["correcttempADCcal"]
+__all__ = ["correcttempADCcal", "inairO2calibration"]
