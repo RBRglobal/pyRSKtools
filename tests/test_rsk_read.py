@@ -255,16 +255,48 @@ class TestRead(unittest.TestCase):
         # reference export) yields an all-NaT epoch. readdata() used to silently
         # return 0 samples because it filtered "timestamp BETWEEN NaT AND NaT". It
         # must instead fall back to a wide window (with a UserWarning) and still read
-        # the data.
-        with RSK(MATLAB_RSK.as_posix()) as rsk:
-            rsk.epoch = Epoch(
-                deploymentID=None,
-                startTime=np.datetime64("NaT"),
-                endTime=np.datetime64("NaT"),
-            )
+        # the data. EPd_baro_3.2.0_no_deployment.rsk is a real such file (a Mensor
+        # reference-barometer export: v3.2.0 EPdesktop, no deployment/epoch rows).
+        from pathlib import Path
+
+        fixture = (
+            Path(__file__).parent.resolve()
+            / "rsks"
+            / "rsktools"
+            / "EPd_baro_3.2.0_no_deployment.rsk"
+        )
+        if not fixture.is_file():
+            self.skipTest(f"fixture not present: {fixture.name}")
+
+        with RSK(fixture.as_posix()) as rsk:
             with self.assertWarns(UserWarning):
                 rsk.readdata()
             self.assertGreater(len(rsk.data), 0)
+
+    def test_getdataseriesindices_full_series_when_epoch_missing(self):
+        # RSKTOOLS-482: getdataseriesindices must return the whole series (not an
+        # empty index list) for a no-deployment/NaT-epoch file, so downstream
+        # callers that index indices[-1] (smooth/despike) don't crash. Same
+        # empty-epoch fallback family as readdata (RSKTOOLS-476).
+        from pathlib import Path
+
+        fixture = (
+            Path(__file__).parent.resolve()
+            / "rsks"
+            / "rsktools"
+            / "EPd_baro_3.2.0_no_deployment.rsk"
+        )
+        if not fixture.is_file():
+            self.skipTest(f"fixture not present: {fixture.name}")
+
+        with RSK(fixture.as_posix()) as rsk:
+            rsk.readdata()
+            self.assertGreater(rsk.data.size, 0)
+            indices = rsk.getdataseriesindices()
+            self.assertEqual(len(indices), 1)
+            self.assertEqual(len(indices[0]), rsk.data.size)
+            # smooth() must not raise IndexError on a no-deployment file.
+            rsk.smooth(channels=rsk.channelNames[0])
 
     def test_computeprofiles_oddcast_unique_regionids(self):
         # Regression: a deployment ending mid-cast (unequal up/down counts) must not

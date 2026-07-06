@@ -815,12 +815,21 @@ def getdataseriesindices(self: RSK, schedule: str = "default") -> List[List[int]
     scheduleId = self._resolve_schedule(schedule)
     data = self.dataArrays[scheduleId - 1]
 
-    indices = np.flatnonzero(
-        np.logical_and(
-            data["timestamp"] >= self.epoch.startTime,
-            data["timestamp"] <= self.epoch.endTime,
-        )
-    ).tolist()
+    # A file with no deployment/epoch metadata (e.g. a barometer reference export)
+    # has an all-NaT epoch; filtering "timestamp BETWEEN NaT AND NaT" selects
+    # nothing and returns an empty index list, which crashes callers that index
+    # indices[-1] (e.g. smooth/despike). Fall back to the whole series, mirroring
+    # the readdata() empty-epoch fallback (RSKTOOLS-476).
+    start, end = self.epoch.startTime, self.epoch.endTime
+    if start is None or end is None or np.isnat(start) or np.isnat(end):
+        indices = list(range(data.size))
+    else:
+        indices = np.flatnonzero(
+            np.logical_and(
+                data["timestamp"] >= start,
+                data["timestamp"] <= end,
+            )
+        ).tolist()
 
     return [indices]
 
