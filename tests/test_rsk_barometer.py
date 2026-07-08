@@ -1026,6 +1026,22 @@ class TestCSVParserRuskinParity(unittest.TestCase):
         self.assertEqual(ts[0], ts[1])
         self.assertEqual(ts[0], self._utc_ms(2026, 3, 19, 11, 2, 0))
 
+    def test_naive_timestamp_uses_source_tz_offset(self):
+        # RSKTOOLS-482: a naive CSV timestamp is interpreted in the source tz when
+        # source_tz_offset_hours is given (OFFSET_FROM_UTC convention: -4 => local
+        # is UTC-4, so 16:02 local == 20:02 UTC). Without it, naive == UTC.
+        path = self._write_csv("2026-03-19T16:02:00,10.1\n")
+        ts_utc, _, _ = _parse_barometer_csv(path, None, -4.0)
+        self.assertEqual(ts_utc[0], self._utc_ms(2026, 3, 19, 20, 2, 0))
+        ts_default, _, _ = _parse_barometer_csv(path)
+        self.assertEqual(ts_default[0], self._utc_ms(2026, 3, 19, 16, 2, 0))
+
+    def test_explicit_offset_ignores_source_tz(self):
+        # An explicit tz in the string wins over source_tz_offset_hours.
+        path = self._write_csv("2026-03-19T16:02:00+05:00,10.1\n")
+        ts, _, _ = _parse_barometer_csv(path, None, -4.0)
+        self.assertEqual(ts[0], self._utc_ms(2026, 3, 19, 11, 2, 0))
+
     def test_nine_digit_fraction(self):
         # Ruskin allows up to 9 fractional digits; we truncate to micro-,
         # then milli-seconds.

@@ -810,7 +810,11 @@ def _csv_is_numeric_timestamp(value: str) -> bool:
     return len(digits) > 0 and digits.isdigit()
 
 
-def _csv_parse_timestamp_ms(value: str, time_format_hint: Optional[str] = None) -> int:
+def _csv_parse_timestamp_ms(
+    value: str,
+    time_format_hint: Optional[str] = None,
+    default_tz_offset_hours: Optional[float] = None,
+) -> int:
     """Parse one CSV timestamp field into epoch UTC milliseconds, mirroring
     Ruskin's ``CsvBarometerReader.parseTimestamp``.
 
@@ -819,7 +823,10 @@ def _csv_parse_timestamp_ms(value: str, time_format_hint: Optional[str] = None) 
     Otherwise *time_format_hint* (a ``strptime`` format) is used when given;
     else the flexible ISO 8601 shape ``yyyy-MM-dd`` + (``T`` or space) +
     ``HH:mm:ss`` + optional fractional seconds (up to 9 digits) + optional
-    ``±HH:MM`` offset or ``Z``.  Naive datetimes are taken as UTC.
+    ``±HH:MM`` offset or ``Z``.  A datetime with no offset in the string is
+    interpreted in the source timezone: ``default_tz_offset_hours`` when given
+    (OFFSET_FROM_UTC convention — hours east of UTC, negative west), otherwise
+    UTC.  Numeric epochs and strings that carry an explicit offset are unaffected.
 
     Raises:
         ValueError: If *value* fits none of the supported forms.
@@ -852,12 +859,22 @@ def _csv_parse_timestamp_ms(value: str, time_format_hint: Optional[str] = None) 
         dt = datetime.fromisoformat(iso)
 
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        # A timestamp with no explicit tz is interpreted in the source timezone:
+        # ``default_tz_offset_hours`` when supplied (OFFSET_FROM_UTC convention —
+        # hours east of UTC, negative west), otherwise UTC (Ruskin's assumption).
+        tz = (
+            timezone(timedelta(hours=default_tz_offset_hours))
+            if default_tz_offset_hours is not None
+            else timezone.utc
+        )
+        dt = dt.replace(tzinfo=tz)
     return (dt - _CSV_EPOCH_UTC) // timedelta(milliseconds=1)
 
 
 def _parse_barometer_csv(
-    path: Union[str, os.PathLike], hints: Optional[dict] = None
+    path: Union[str, os.PathLike],
+    hints: Optional[dict] = None,
+    source_tz_offset_hours: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray, str]:
     """Parse a barometer CSV file and return (ts_utc_ms, p_dbar, source_file_str).
 
@@ -938,7 +955,7 @@ def _parse_barometer_csv(
                 has_header = False  # numeric → data row
             except ValueError:
                 try:
-                    _csv_parse_timestamp_ms(first_field, time_format_hint)
+                    _csv_parse_timestamp_ms(first_field, time_format_hint, source_tz_offset_hours)
                     has_header = False  # timestamp → data row
                 except ValueError:
                     has_header = True  # plain text → header
@@ -994,7 +1011,7 @@ def _parse_barometer_csv(
 
         raw_ts = row[time_col].strip()
         try:
-            ts_ms = _csv_parse_timestamp_ms(raw_ts, time_format_hint)
+            ts_ms = _csv_parse_timestamp_ms(raw_ts, time_format_hint, source_tz_offset_hours)
         except ValueError as exc:
             raise ValueError(
                 f"Cannot parse timestamp {raw_ts!r} (row {row_num}) in {source_file_str}: {exc}"
@@ -1215,8 +1232,12 @@ def importbarometer(
             samples in more than one schedule; ignored for tuple and CSV
             sources.
         label (str): Schedule label for the barometer output schedule.
-        source_tz_offset_hours (float, optional): Override the source UTC
-            offset.  ``None`` = auto-detect from source OFFSET_FROM_UTC.
+        source_tz_offset_hours (float, optional): Source UTC offset
+            (OFFSET_FROM_UTC convention — hours east of UTC, negative west).
+            For an RSK source, ``None`` auto-detects the source's stored
+            OFFSET_FROM_UTC. For a CSV source it sets the timezone of naive
+            timestamps (those with no offset in the string); ``None`` treats
+            them as UTC. Timestamps that carry an explicit offset are unaffected.
         csv_hints (dict, optional): CSV parsing overrides. Keys:
             ``has_header`` (bool), ``time_format`` (strptime string),
             ``pressure_units`` (``bar``/``dbar``/``psi``/``kPa``).
@@ -1282,7 +1303,9 @@ def importbarometer(
         )
 
     elif isinstance(source, (str, os.PathLike)) and str(source).lower().endswith(".csv"):
-        source_ts_utc_ms, source_p_dbar, source_file = _parse_barometer_csv(source, csv_hints)
+        source_ts_utc_ms, source_p_dbar, source_file = _parse_barometer_csv(
+            source, csv_hints, source_tz_offset_hours
+        )
         serial_id = ""
         name = Path(source).name  # e.g. 'barometer-partial.csv'
         bdata = _build_barometer_data(

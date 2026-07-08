@@ -1084,16 +1084,27 @@ def fit_gain(per_window_gain: npt.NDArray, per_window_time_s: npt.NDArray) -> Tu
 
     Returns ``("constant", float)`` or ``("linear", (slope, intercept))``.
 
-    A single window -> that window's gain. With >= 3 windows, fit a line and
+    A single window -> that window's gain. Two windows -> the line through them
+    (the drift model; the significance / R^2 gates below need >= 3 points to be
+    meaningful, so they are skipped here). With >= 3 windows, fit a line and
     accept it only if both coefficients are distinguishable from zero by their
-    standard error AND R^2 >= R2_THRESHOLD; otherwise (and for exactly 2 windows,
-    where the significance test has no residual degrees of freedom) fall back to
-    the mean of the per-window gains.
+    standard error AND R^2 >= R2_THRESHOLD; otherwise fall back to the mean of
+    the per-window gains.
     """
     g = np.asarray(per_window_gain, dtype=float)
     t = np.asarray(per_window_time_s, dtype=float)
     if g.size == 1:
         return ("constant", float(g[0]))
+    if g.size == 2:
+        # Two windows define a line exactly (R^2 == 1, and the slope standard
+        # error is undefined with zero residual degrees of freedom), so accept
+        # the drift line directly rather than averaging (RSKTOOLS-482). If the
+        # two windows share a timestamp there is no slope -> use the mean.
+        if t[1] != t[0]:
+            slope = float((g[1] - g[0]) / (t[1] - t[0]))
+            intercept = float(g[0] - slope * t[0])
+            return ("linear", (slope, intercept))
+        return ("constant", float(g.mean()))
     if g.size >= 3:
         coeffs, cov = np.polyfit(t, g, 1, cov=True)
         slope, intercept = float(coeffs[0]), float(coeffs[1])

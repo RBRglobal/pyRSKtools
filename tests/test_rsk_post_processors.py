@@ -787,9 +787,18 @@ class TestInairHelpers(unittest.TestCase):
         self.assertEqual(model[0], "constant")
         self.assertAlmostEqual(model[1], 1.05)
 
-    def test_fit_gain_two_windows_falls_back_to_mean(self):
-        # 2 windows cannot support a significance test (zero residual dof) -> mean.
+    def test_fit_gain_two_windows_is_linear(self):
+        # RSKTOOLS-482: two windows define the drift line through them (the
+        # significance/R^2 gates need >= 3 points, so they're skipped here).
         model = _utils.fit_gain(np.array([1.0, 1.2]), np.array([0.0, 100.0]))
+        self.assertEqual(model[0], "linear")
+        slope, intercept = model[1]
+        self.assertAlmostEqual(slope, 0.002, places=8)  # (1.2-1.0)/(100-0)
+        self.assertAlmostEqual(intercept, 1.0, places=8)
+
+    def test_fit_gain_two_windows_same_time_falls_back_to_mean(self):
+        # Degenerate: two windows at the same time have no slope -> mean.
+        model = _utils.fit_gain(np.array([1.0, 1.2]), np.array([100.0, 100.0]))
         self.assertEqual(model[0], "constant")
         self.assertAlmostEqual(model[1], 1.1)
 
