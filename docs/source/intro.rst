@@ -24,6 +24,6 @@ To learn how to install pyRSKtools, please click `installation`_. You may then w
 .. _SQLite: https://sqlite.org/about.html
 .. _Python class: https://docs.python.org/3/tutorial/classes.html
 .. _installation: installation.html
-.. _getting started: getting-started.html
+.. _getting started: guides/getting-started-guide.html
 .. _API overview: api-overview.html
 .. _"sample.rsk": https://bitbucket.org/rbr/pyrsktools/raw/master/sample.rsk

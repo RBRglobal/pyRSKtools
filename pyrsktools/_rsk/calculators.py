@@ -1159,6 +1159,7 @@ def derivetheta(
     Sea pressure, if absent, is auto-derived via :meth:`.RSK.deriveseapressure` with the default atmospheric pressure and
     a ``UserWarning`` is emitted; if it exists but is entirely NaN, a ``ValueError`` is raised instead. On v3.x files,
     where derived columns are pre-created as all-NaN, derive in order: deriveseapressure -> derivesalinity -> derivetheta.
+
     .. note::
 
         The latitude/longitude input must be either a single value or a list with the same length of corresponding :obj:`.RSK.dataArrays`.

@@ -170,7 +170,7 @@ def alignchannel(
         channel (str): longName of the channel to align (e.g. temperature)
         lag (Union[float, Collection[float]]): lag to apply to the channel, negative lag shifts the channel backwards in time (earlier),
             while a positive lag shifts the channel forward in time (later)
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to None (all available profiles)
+        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles)
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         shiftfill (str, optional): shift fill treatment of "zeroorderhold", "union", "nan", or "mirror". Defaults to "zeroorderhold".
         lagunits (str, optional): lag units, either "samples" or "seconds". Defaults to "samples".
