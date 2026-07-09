@@ -1725,7 +1725,12 @@ def inairO2calibration(
 
     Locates in-air window(s), computes the salinity-uncompensated (S = 0) optode
     reading there, derives a calibration gain (constant, or a time-dependent linear
-    drift fit when supported by >= 3 windows), applies it across the **full** record, and
+    drift fit when supported by >= 2 windows -- 2 windows define the line exactly,
+    while a >= 3-window fit is accepted only when its slope and intercept are both
+    significant and R2 >= 0.9, otherwise falling back to the mean gain; windows
+    sharing one timestamp also fall back to the mean), applies it across the
+    **full** record -- holding the gain constant at its endpoint values outside
+    the span of the fitted windows rather than extrapolating the drift line -- and
     adds the corrected ODO channel(s) (``dissolved_o2_saturation_corrected`` and/or
     ``dissolved_o2_concentration_corrected``). The gain is also written to the RSK log.
 
@@ -1979,7 +1984,7 @@ def inairO2calibration(
     if model[0] == "constant":
         gain_msg = f"gain={model[1]:.5f} (constant)"
     else:
-        slope, intercept = cast(Tuple[float, float], model[1])
+        slope, intercept, _, _ = cast(Tuple[float, float, float, float], model[1])
         gain_msg = f"gain(t)={slope:.3e}*t+{intercept:.5f} (linear drift)"
     self.appendlog(
         f"{' / '.join(added)}: in-air ODO calibration over {n_windows} window(s) "

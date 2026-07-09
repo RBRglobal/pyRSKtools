@@ -1082,19 +1082,25 @@ def find_inair_windows_user(
 def fit_gain(per_window_gain: npt.NDArray, per_window_time_s: npt.NDArray) -> Tuple[str, object]:
     """Decide between a constant gain and a linear gain(t).
 
-    Returns ``("constant", float)`` or ``("linear", (slope, intercept))``.
+    Returns ``("constant", float)`` or
+    ``("linear", (slope, intercept, t_lo, t_hi))``, where ``[t_lo, t_hi]`` is
+    the time span of the fitted windows. :func:`apply_gain` holds the gain
+    constant at its endpoint values outside that span rather than
+    extrapolating the line across the whole record (RSKTOOLS-482).
 
     A single window -> that window's gain. Two windows -> the line through them
     (the drift model; the significance / R^2 gates below need >= 3 points to be
     meaningful, so they are skipped here). With >= 3 windows, fit a line and
     accept it only if both coefficients are distinguishable from zero by their
     standard error AND R^2 >= R2_THRESHOLD; otherwise fall back to the mean of
-    the per-window gains.
+    the per-window gains. Windows sharing a single timestamp have no slope and
+    fall back to the mean.
     """
     g = np.asarray(per_window_gain, dtype=float)
     t = np.asarray(per_window_time_s, dtype=float)
     if g.size == 1:
         return ("constant", float(g[0]))
+    t_lo, t_hi = float(t.min()), float(t.max())
     if g.size == 2:
         # Two windows define a line exactly (R^2 == 1, and the slope standard
         # error is undefined with zero residual degrees of freedom), so accept
@@ -1103,9 +1109,13 @@ def fit_gain(per_window_gain: npt.NDArray, per_window_time_s: npt.NDArray) -> Tu
         if t[1] != t[0]:
             slope = float((g[1] - g[0]) / (t[1] - t[0]))
             intercept = float(g[0] - slope * t[0])
-            return ("linear", (slope, intercept))
+            return ("linear", (slope, intercept, t_lo, t_hi))
         return ("constant", float(g.mean()))
     if g.size >= 3:
+        if t_hi == t_lo:
+            # All windows at the same time: no slope, and polyfit(..., cov=True)
+            # raises on the zero residual degrees of freedom. Use the mean.
+            return ("constant", float(g.mean()))
         coeffs, cov = np.polyfit(t, g, 1, cov=True)
         slope, intercept = float(coeffs[0]), float(coeffs[1])
         se = np.sqrt(np.diag(cov))
@@ -1120,7 +1130,7 @@ def fit_gain(per_window_gain: npt.NDArray, per_window_time_s: npt.NDArray) -> Tu
             and abs(intercept) >= se[1]
         )
         if significant and r2 >= R2_THRESHOLD:
-            return ("linear", (slope, intercept))
+            return ("linear", (slope, intercept, t_lo, t_hi))
     return ("constant", float(g.mean()))
 
 
@@ -1131,9 +1141,12 @@ def apply_gain(model: Tuple[str, object], value: npt.NDArray, time_s: npt.NDArra
     if kind == "constant":
         out: npt.NDArray = float(params) * value  # type: ignore[arg-type]
         return out
-    slope, intercept = cast(Tuple[float, float], params)
+    slope, intercept, t_lo, t_hi = cast(Tuple[float, float, float, float], params)
     time_s = np.asarray(time_s, dtype=float)
-    result: npt.NDArray = (slope * time_s + intercept) * value
+    # Hold the gain constant at its endpoint values outside the fitted window
+    # span so the drift line is never extrapolated across the record.
+    t_clamped = np.clip(time_s, t_lo, t_hi)
+    result: npt.NDArray = (slope * t_clamped + intercept) * value
     return result
 
 

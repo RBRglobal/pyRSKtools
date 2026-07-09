@@ -790,15 +790,29 @@ class TestInairHelpers(unittest.TestCase):
     def test_fit_gain_two_windows_is_linear(self):
         # RSKTOOLS-482: two windows define the drift line through them (the
         # significance/R^2 gates need >= 3 points, so they're skipped here).
+        # The model also carries the window time range [t_lo, t_hi] so that
+        # apply_gain can clamp (hold the endpoint gain outside the windows)
+        # rather than extrapolate the line across the whole record.
         model = _utils.fit_gain(np.array([1.0, 1.2]), np.array([0.0, 100.0]))
         self.assertEqual(model[0], "linear")
-        slope, intercept = model[1]
+        slope, intercept, t_lo, t_hi = model[1]
         self.assertAlmostEqual(slope, 0.002, places=8)  # (1.2-1.0)/(100-0)
         self.assertAlmostEqual(intercept, 1.0, places=8)
+        self.assertAlmostEqual(t_lo, 0.0)
+        self.assertAlmostEqual(t_hi, 100.0)
 
     def test_fit_gain_two_windows_same_time_falls_back_to_mean(self):
         # Degenerate: two windows at the same time have no slope -> mean.
         model = _utils.fit_gain(np.array([1.0, 1.2]), np.array([100.0, 100.0]))
+        self.assertEqual(model[0], "constant")
+        self.assertAlmostEqual(model[1], 1.1)
+
+    def test_fit_gain_three_identical_times_falls_back_to_mean(self):
+        # Degenerate: >= 3 windows all at the same time. polyfit(..., cov=True)
+        # would raise on the zero-residual covariance; guard -> mean gain.
+        model = _utils.fit_gain(
+            np.array([1.0, 1.1, 1.2]), np.array([100.0, 100.0, 100.0])
+        )
         self.assertEqual(model[0], "constant")
         self.assertAlmostEqual(model[1], 1.1)
 
@@ -807,9 +821,11 @@ class TestInairHelpers(unittest.TestCase):
         g = 1.0 + 1e-4 * t  # perfectly linear, strong slope
         model = _utils.fit_gain(g, t)
         self.assertEqual(model[0], "linear")
-        slope, intercept = model[1]
+        slope, intercept, t_lo, t_hi = model[1]
         self.assertAlmostEqual(slope, 1e-4, places=8)
         self.assertAlmostEqual(intercept, 1.0, places=6)
+        self.assertAlmostEqual(t_lo, 0.0)
+        self.assertAlmostEqual(t_hi, 400.0)
 
     def test_fit_gain_noisy_falls_back_to_mean(self):
         t = np.array([0.0, 100.0, 200.0, 300.0, 400.0])
@@ -821,10 +837,22 @@ class TestInairHelpers(unittest.TestCase):
         value = np.array([100.0, 200.0])
         t = np.array([0.0, 100.0])
         np.testing.assert_allclose(_utils.apply_gain(("constant", 1.1), value, t), 1.1 * value)
+        # Within the fitted window range [0, 100] the line applies unchanged.
         np.testing.assert_allclose(
-            _utils.apply_gain(("linear", (1e-3, 1.0)), value, t),
+            _utils.apply_gain(("linear", (1e-3, 1.0, 0.0, 100.0)), value, t),
             (1.0 + 1e-3 * t) * value,
         )
+
+    def test_apply_gain_linear_clamps_outside_window_range(self):
+        # RSKTOOLS-482: the drift line is held constant at its endpoint values
+        # outside [t_lo, t_hi] instead of extrapolating across the full record.
+        value = np.ones(5)
+        t = np.array([-100.0, 0.0, 50.0, 100.0, 1000.0])
+        model = ("linear", (1e-3, 1.0, 0.0, 100.0))
+        got = _utils.apply_gain(model, value, t)
+        # t < 0 -> gain(0) = 1.0 ; t > 100 -> gain(100) = 1.1 ; interior linear.
+        expected = np.array([1.0, 1.0, 1.05, 1.1, 1.1])
+        np.testing.assert_allclose(got, expected)
 
 
 class TestInairO2CalibrationWrapper(unittest.TestCase):
