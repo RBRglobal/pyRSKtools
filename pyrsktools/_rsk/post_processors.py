@@ -1751,7 +1751,9 @@ def inairO2calibration(
     needed); with a salinity channel those points are validated to be in air (S = 0)
     and rejected otherwise. With no conductivity/salinity channel the concentration is
     un-compensated assuming the firmware's no-CTD salinity (PSAL = 35), and a warning
-    is emitted that the points cannot be confirmed to be in air.
+    is emitted that the points cannot be confirmed to be in air. In both modes the
+    selected samples are spaced at least 2 s apart: closer samples are skipped so that
+    loggers sampling faster than 1 Hz do not contribute duplicate ODO readings.
 
     Args:
         humidity (float | list, optional): relative humidity in %. A scalar broadcasts
@@ -1765,7 +1767,9 @@ def inairO2calibration(
             window(s), in the same time base as the RSK's sample timestamps -- i.e.
             **UTC** ``np.datetime64`` (RBR records timestamps in UTC); a local-time value
             would select the wrong samples. Each given timestamp selects the 5 samples
-            after it. Defaults to ``None``, in which case a single in-air window is
+            after it, spaced at least 2 s apart (closer samples are skipped so that
+            fast-sampling loggers do not contribute duplicate ODO readings).
+            Defaults to ``None``, in which case a single in-air window is
             auto-detected from salinity (which then requires a salinity channel).
         schedule (str, optional): label of the schedule to operate on. Defaults to
             "default", which selects the schedule with the most non-NaN conductivity
