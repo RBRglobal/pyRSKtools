@@ -5,11 +5,14 @@ Changelog
 Release 1.3.0
 ==============================
 
-(unreleased)
+2026-07-10
 
-* Added barometric correction of sea pressure: ``RSK.importbarometer`` loads an atmospheric-pressure series (from a barometer ``.rsk``, a ``.csv``, a measured pressure channel of the same RSK, or an in-memory ``(timestamps_utc_ns, pressures_dbar)`` tuple) and attaches it to the marine RSK; ``RSK.deriveseapressure`` (called without ``patm``) then subtracts it for a corrected sea pressure, and ``RSK.removebarometer`` reverts to the constant atmospheric pressure. Marine samples outside the barometer's coverage take the nearest reading held constant.
-* A barometer attached to an RSK on disk is read back by ``RSK(...)``; ``RSK.RSK2RSKFULL`` (v3) and ``RSK.RSK2RSK`` (v2) persist it on export.
-* Eligible files are schema 3.2.0+, or 2.18.2/2.19.0 with dbType ``full``/``live``/``EPdesktop``.
+* Added in-air oxygen optode gain calibration: the ``inairO2calibration`` routine and ``RSK.inairO2calibration`` post-processor add a ``dissolved_o2_concentration_corrected`` / ``dissolved_o2_saturation_corrected`` channel.
+* Added barometric correction of sea pressure: ``RSK.importbarometer`` attaches an atmospheric-pressure series, ``RSK.deriveseapressure`` subtracts it, and ``RSK.removebarometer`` reverts. The barometer is read back and persisted on export.
+* Added NumPy 2 support on Python 3.10+ (NumPy 1.x is kept on 3.8/3.9).
+* User-facing output (logs, warnings, errors, plot legends, CSV headers/filenames) now identifies a schedule by its label instead of the numeric ``scheduleId``, and only on multi-schedule files.
+* ``RSK.readdata`` / ``RSK.readprocesseddata`` now read the whole table (with a warning) instead of nothing when a file has no deployment/epoch time.
+* Restyled the documentation site.
 
 Release 1.2.0
 ==============================

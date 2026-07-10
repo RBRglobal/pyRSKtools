@@ -170,7 +170,7 @@ def alignchannel(
         channel (str): longName of the channel to align (e.g. temperature)
         lag (Union[float, Collection[float]]): lag to apply to the channel, negative lag shifts the channel backwards in time (earlier),
             while a positive lag shifts the channel forward in time (later)
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to None (all available profiles)
+        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles)
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         shiftfill (str, optional): shift fill treatment of "zeroorderhold", "union", "nan", or "mirror". Defaults to "zeroorderhold".
         lagunits (str, optional): lag units, either "samples" or "seconds". Defaults to "samples".
@@ -1725,7 +1725,12 @@ def inairO2calibration(
 
     Locates in-air window(s), computes the salinity-uncompensated (S = 0) optode
     reading there, derives a calibration gain (constant, or a time-dependent linear
-    drift fit when supported by >= 3 windows), applies it across the **full** record, and
+    drift fit when supported by >= 2 windows -- 2 windows define the line exactly,
+    while a >= 3-window fit is accepted only when its slope and intercept are both
+    significant and R2 >= 0.9, otherwise falling back to the mean gain; windows
+    sharing one timestamp also fall back to the mean), applies it across the
+    **full** record -- holding the gain constant at its endpoint values outside
+    the span of the fitted windows rather than extrapolating the drift line -- and
     adds the corrected ODO channel(s) (``dissolved_o2_saturation_corrected`` and/or
     ``dissolved_o2_concentration_corrected``). The gain is also written to the RSK log.
 
@@ -1746,7 +1751,9 @@ def inairO2calibration(
     needed); with a salinity channel those points are validated to be in air (S = 0)
     and rejected otherwise. With no conductivity/salinity channel the concentration is
     un-compensated assuming the firmware's no-CTD salinity (PSAL = 35), and a warning
-    is emitted that the points cannot be confirmed to be in air.
+    is emitted that the points cannot be confirmed to be in air. In both modes the
+    selected samples are spaced at least 2 s apart: closer samples are skipped so that
+    loggers sampling faster than 1 Hz do not contribute duplicate ODO readings.
 
     Args:
         humidity (float | list, optional): relative humidity in %. A scalar broadcasts
@@ -1760,7 +1767,9 @@ def inairO2calibration(
             window(s), in the same time base as the RSK's sample timestamps -- i.e.
             **UTC** ``np.datetime64`` (RBR records timestamps in UTC); a local-time value
             would select the wrong samples. Each given timestamp selects the 5 samples
-            after it. Defaults to ``None``, in which case a single in-air window is
+            after it, spaced at least 2 s apart (closer samples are skipped so that
+            fast-sampling loggers do not contribute duplicate ODO readings).
+            Defaults to ``None``, in which case a single in-air window is
             auto-detected from salinity (which then requires a salinity channel).
         schedule (str, optional): label of the schedule to operate on. Defaults to
             "default", which selects the schedule with the most non-NaN conductivity
@@ -1808,7 +1817,9 @@ def inairO2calibration(
     scheduleId = self._resolve_schedule(schedule)
     data = self.dataArrays[scheduleId - 1]
     if data is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
     names = data.dtype.names
 
     # --- O2 channels: saturation (preferred for the gain) and/or concentration ---
@@ -1977,7 +1988,7 @@ def inairO2calibration(
     if model[0] == "constant":
         gain_msg = f"gain={model[1]:.5f} (constant)"
     else:
-        slope, intercept = cast(Tuple[float, float], model[1])
+        slope, intercept, _, _ = cast(Tuple[float, float, float, float], model[1])
         gain_msg = f"gain(t)={slope:.3e}*t+{intercept:.5f} (linear drift)"
     self.appendlog(
         f"{' / '.join(added)}: in-air ODO calibration over {n_windows} window(s) "

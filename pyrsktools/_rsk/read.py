@@ -175,6 +175,10 @@ def readdata(
     If you would like to read in only a subsection of the database, the ``t1`` and ``t2`` arguments can be used
     to enter start and end times in the form of a NumPy datetime64 object.
 
+    When ``t1``/``t2`` are not given and the file has no valid deployment/epoch
+    start/end time (e.g. a barometer reference export), the entire data table is
+    read and a ``UserWarning`` is emitted; pass explicit ``t1``/``t2`` to bound the read.
+
     Example:
 
     >>> rsk.readdata()
@@ -811,12 +815,21 @@ def getdataseriesindices(self: RSK, schedule: str = "default") -> List[List[int]
     scheduleId = self._resolve_schedule(schedule)
     data = self.dataArrays[scheduleId - 1]
 
-    indices = np.flatnonzero(
-        np.logical_and(
-            data["timestamp"] >= self.epoch.startTime,
-            data["timestamp"] <= self.epoch.endTime,
-        )
-    ).tolist()
+    # A file with no deployment/epoch metadata (e.g. a barometer reference export)
+    # has an all-NaT epoch; filtering "timestamp BETWEEN NaT AND NaT" selects
+    # nothing and returns an empty index list, which crashes callers that index
+    # indices[-1] (e.g. smooth/despike). Fall back to the whole series, mirroring
+    # the readdata() empty-epoch fallback (RSKTOOLS-476).
+    start, end = self.epoch.startTime, self.epoch.endTime
+    if start is None or end is None or np.isnat(start) or np.isnat(end):
+        indices = list(range(data.size))
+    else:
+        indices = np.flatnonzero(
+            np.logical_and(
+                data["timestamp"] >= start,
+                data["timestamp"] <= end,
+            )
+        ).tolist()
 
     return [indices]
 
@@ -836,6 +849,10 @@ def readprocesseddata(
     When a dataset has burst data, the raw high-frequency values reside in the :obj:`RSK.processedData` field.
     This field is composed of one sample for each burst with a timestamp set to be the first value of each burst period;
     the sample is the average of the values during the corresponding burst.
+
+    When ``t1``/``t2`` are not given and the file has no valid deployment/epoch
+    start/end time, the entire processed-data table is read and a ``UserWarning``
+    is emitted; pass explicit ``t1``/``t2`` to bound the read.
 
     Example:
 

@@ -298,16 +298,16 @@ How schedules are used across functions
   if neither channel is available. Post-processing parameters are often schedule-specific, so these functions operate on one
   schedule at a time.
 
-- **``RSK.computeprofiles()``** is another exception: its ``schedule="default"`` picks the schedule containing the most
+- ``RSK.computeprofiles()`` is another exception: its ``schedule="default"`` picks the schedule containing the most
   non-NaN pressure data, then sea pressure.
 
-- **``RSK.calculateCTlag()``** is the main exception: its ``schedule="default"`` picks the schedule containing both
+- ``RSK.calculateCTlag()`` is the main exception: its ``schedule="default"`` picks the schedule containing both
   conductivity and temperature with the most non-NaN data in both channels.
 
 - **Plot functions** (e.g., :meth:`.RSK.plotdata`) accept ``schedules`` (plural) and default to ``"all"``.
   A list matching the number of channels can be passed for per-channel schedule control.
 
-- **``RSK.images()``** is another exception: it operates on one schedule at a time and defaults to
+- ``RSK.images()`` is another exception: it operates on one schedule at a time and defaults to
   ``schedule="default"``, using the same single-schedule auto-detection as other schedule-specific functions.
 
 Working with an RSK file with multiple schedules

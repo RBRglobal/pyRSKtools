@@ -68,7 +68,15 @@ DissolvedO2Concentration
 
 DissolvedO2Saturation
 ====================================
-.. autoclass:: pyrsktools.channels.DissolvedO2Saturation 
+.. autoclass:: pyrsktools.channels.DissolvedO2Saturation
+
+DissolvedO2ConcentrationCorrected
+====================================
+.. autoclass:: pyrsktools.channels.DissolvedO2ConcentrationCorrected
+
+DissolvedO2SaturationCorrected
+====================================
+.. autoclass:: pyrsktools.channels.DissolvedO2SaturationCorrected
 
 BuoyancyFrequencySquared
 ====================================

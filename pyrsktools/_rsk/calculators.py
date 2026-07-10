@@ -14,7 +14,11 @@ from pyrsktools.datatypes import *
 from pyrsktools.channels import *
 from pyrsktools import utils
 from pyrsktools.readers import RSKFullReader
-from pyrsktools._rsk._utils import _lookup_parameter, _read_offset_from_utc_ms
+from pyrsktools._rsk._utils import (
+    _lookup_parameter,
+    _read_offset_from_utc_ms,
+    _schedule_has_pressure,
+)
 
 if TYPE_CHECKING:
     from pyrsktools import RSK
@@ -212,19 +216,32 @@ def deriveseapressure(
         used_barometer = True
         marine_offset_ms = _read_offset_from_utc_ms(self)
         bdata_by_ts = {bd.timestamp: bd.pressure for bd in self.barometerData}
+        # The constant-atmosphere patm each schedule would use with no barometer
+        # (instrument ATMOSPHERE parameter, else 10.1325 dbar). Used as the
+        # fallback for pressure-bearing schedules the barometer does not cover.
+        default_patm_per_schedule = _resolve_patm(self, None, schedule_list, data_list)
         patm_per_schedule: List[Union[float, npt.NDArray]] = []
-        for data in data_list:
+        for i, data in enumerate(data_list):
             native_ms = data["timestamp"].astype("int64")
             key_arr = native_ms + marine_offset_ms
-            # Schedules without measured pressure (e.g. a chlorophyll-only schedule
-            # whose pressure column is all NaN) have no barometerData rows.
-            # ``.get(k, nan)`` yields NaN patm there, which propagates to NaN
-            # seapressure — the correct outcome for a schedule that doesn't
-            # actually carry pressure.
             patm_vec = np.array(
                 [bdata_by_ts.get(int(k), np.nan) for k in key_arr.tolist()],
                 dtype="float64",
             )
+            # barometerData only carries rows for the schedule importbarometer
+            # corrected (the first pressure-bearing one), so every join misses for
+            # any *other* pressure-bearing schedule and its patm_vec comes back
+            # all-NaN. Leaving it NaN would wipe out that schedule's sea pressure
+            # entirely; instead fall back to the constant default patm for the
+            # missed samples, so the schedule is "left uncorrected" (as
+            # importbarometer warns) rather than destroyed (RSKTOOLS-482 review).
+            # Schedules that genuinely carry no pressure keep NaN patm (their sea
+            # pressure is NaN regardless), so the fallback is gated on
+            # _schedule_has_pressure.
+            nan_mask = np.isnan(patm_vec)
+            if nan_mask.any() and _schedule_has_pressure(data):
+                patm_vec = patm_vec.copy()
+                patm_vec[nan_mask] = default_patm_per_schedule[i]
             patm_per_schedule.append(patm_vec)
     else:
         if patm is None and self.barometer is not None:
@@ -1142,6 +1159,7 @@ def derivetheta(
     Sea pressure, if absent, is auto-derived via :meth:`.RSK.deriveseapressure` with the default atmospheric pressure and
     a ``UserWarning`` is emitted; if it exists but is entirely NaN, a ``ValueError`` is raised instead. On v3.x files,
     where derived columns are pre-created as all-NaN, derive in order: deriveseapressure -> derivesalinity -> derivetheta.
+
     .. note::
 
         The latitude/longitude input must be either a single value or a list with the same length of corresponding :obj:`.RSK.dataArrays`.

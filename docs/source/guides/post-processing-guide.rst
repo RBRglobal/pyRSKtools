@@ -330,7 +330,7 @@ also specify additional comments to be placed after the metadata in the file hea
 
 .. code-block:: python
 
-    rsk.RSK2CSV(channels = ["depth","temperature","salinity","dissolved_o2_saturation"], profiles= range(0,3), comment= "Hey Jude")
+    rsk.RSK2CSV(channels = ["depth","temperature","salinity","dissolved_o2_saturation"], profiles= range(0,3), comment="Processed with pyRSKtools")
 
 pyRSKtools also has export methods to write Ruskin RSK files: :meth:`.RSK.RSK2RSK` for EPdesktop schema files,
 or :meth:`.RSK.RSK2RSKFULL` for 3.0.0+ schema files (required for multi-schedule datasets).

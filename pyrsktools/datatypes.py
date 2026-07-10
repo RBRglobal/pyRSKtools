@@ -85,7 +85,7 @@ class Image:
         direction (str): Direction for data that are generated ('up' or 'down').
         data (npt.NDArray): Data matrix with dimension in x, y and number of channels.
         reference (str): Reference channel name.
-        reference_unit (str): Reference channel unit.
+        referenceUnit (str): Reference channel unit.
     """
 
     x: npt.NDArray

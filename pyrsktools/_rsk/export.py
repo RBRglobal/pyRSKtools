@@ -48,14 +48,28 @@ def _sanitize_schedule_label(label: str) -> str:
 def _schedule_filename_suffix(self: RSK, scheduleId: int) -> str:
     """Return the per-schedule filename suffix for CSV export, or "".
 
-    For single-schedule files (``scheduleNumber <= 1``) or schedules without a
-    label, returns "" so no schedule qualifier is added (and, for single-schedule
-    files, the legacy un-suffixed filename is preserved). For multi-schedule
-    files with a labelled schedule, returns ``"_schedule_<sanitized_label>"``.
-    The numeric scheduleId is never used in the filename.
+    For single-schedule files (``scheduleNumber <= 1``) returns "" so the legacy
+    un-suffixed filename is preserved. For multi-schedule files, returns
+    ``"_schedule_<sanitized_label>"``.
+
+    The numeric scheduleId is kept out of the filename where possible, but the
+    suffix must also be *unique* across schedules or one schedule's export would
+    silently overwrite another's. So when a schedule's label is empty, or its
+    sanitized label collides with another schedule's (e.g. ``"s.CTD"`` and
+    ``"s-CTD"`` both sanitize to ``"s_CTD"``), the numeric id is appended purely
+    to disambiguate the filename.
     """
-    label = self._schedule_label(scheduleId)
-    return f"_schedule_{_sanitize_schedule_label(label)}" if label else ""
+    if self.scheduleNumber <= 1:
+        return ""
+    sanitized = [
+        _sanitize_schedule_label(self._schedule_label(sid))
+        for sid in range(1, self.scheduleNumber + 1)
+    ]
+    label = sanitized[scheduleId - 1]
+    if not label or sanitized.count(label) > 1:
+        # empty or colliding -> append the id to guarantee a unique filename
+        label = f"{label}_{scheduleId}" if label else f"{scheduleId}"
+    return f"_schedule_{label}"
 
 
 def _measured_derived_to_nature(is_measured: int, is_derived: int) -> Optional[str]:
@@ -937,11 +951,7 @@ def _write_barometer_tables(cursor: "sqlite3.Cursor", rsk: "RSK") -> None:
 
 
 def RSK2RSKFULL(
-    self: RSK,
-    outputFilePath: Optional[str] = None,
-    outputDir: str = ".",
-    suffix: Optional[str] = None,
-    inputPath: Optional[str] = None,
+    self: RSK, inputPath: str, outputDir: str = ".", suffix: Optional[str] = None
 ) -> str:
     """Write the current changes in :class:`RSK` instance into a new RSK file, preserving the original schema and all metadata.
 
@@ -950,16 +960,9 @@ def RSK2RSKFULL(
     v3.2.0 uses WITHOUT ROWID with a (scheduleId, timestamp) primary key).
 
     Args:
-        outputFilePath (str, optional): full path for the output RSK file. When provided, the
-            source file for copying is taken from ``self.filename`` and the output is written
-            to this exact path. Mutually exclusive with ``outputDir`` / ``suffix``.
+        inputPath (str, required): path to the original RSK file the current instance was read from.
         outputDir (str, optional): directory for output RSK file. Defaults to "." (current working directory).
-            Ignored when ``outputFilePath`` is provided.
         suffix (str, optional): string to append to output rsk file name. Defaults to None (current time in the format of YYYYMMDDTHHMM).
-            Ignored when ``outputFilePath`` is provided.
-        inputPath (str, optional): path to the original RSK file the current instance was read from.
-            Deprecated — use ``outputFilePath`` instead (the source is taken from ``self.filename``).
-            Kept for backward compatibility.
 
     Returns:
         str: file name of output RSK file.
@@ -975,6 +978,10 @@ def RSK2RSKFULL(
 
     * channel (schema-aware: introspects actual columns, handles both v3.0.0 and v3.2.0)
     * instrumentChannel (updates labels, inserts rows for new derived channels)
+    * schedule and scheduleContinuous (rewritten from in-memory state, including any
+      schedule added in-session such as sch_patm from importbarometer)
+    * channelGroup, channelGroupChannel, scheduleChannelGroup (the v3.2.0+ schedule/channel
+      linkage tables, rewritten from in-memory state)
     * data (all entries in dataArrays for multi-schedule RSK)
     * region
     * regionCal
@@ -985,6 +992,8 @@ def RSK2RSKFULL(
     * regionPlateau
     * regionProfile
     * regionAtmosphere
+    * barometer and barometerData (written when a barometer is attached, otherwise scrubbed)
+    * dbInfo (version bumped to 3.3.0 when a barometer is attached)
 
     The dataDownsample* cache tables are dropped during export, while the rows in
     downsample_caches are deleted (the table itself is retained), as their column
@@ -996,40 +1005,22 @@ def RSK2RSKFULL(
     >>> with RSK("example.rsk") as rsk:
     ...     rsk.readdata()
     ...     rsk.derivesalinity()
-    ...     outputfilename = rsk.RSK2RSKFULL("/path/to/output.rsk")
-
-    >>> with RSK("example.rsk") as rsk:
-    ...     rsk.readdata()
-    ...     rsk.derivesalinity()
     ...     outputfilename = rsk.RSK2RSKFULL(inputPath="example.rsk", outputDir="./users/decide/where", suffix="processed")
     """
     from pyrsktools._rsk._table_map import create_rsk_table_map_v300
 
-    # Resolve the copy source: use self.filename unless the old-style inputPath is provided.
-    copySourcePath: Path
-    if inputPath is not None:
-        copySourcePath = Path(inputPath)
-    else:
-        copySourcePath = Path(self.filename)
-
-    # Resolve the output file path.
-    if outputFilePath is not None:
-        # New-style API: caller provides the full output path directly.
-        resolvedOutputFilePath: Path = Path(outputFilePath)
-        if resolvedOutputFilePath.is_file():
-            raise FileExistsError(f"{resolvedOutputFilePath} already exists.")
-    else:
-        # Old-style API: construct output from outputDir + name + suffix.
-        outputDir_path: Path = Path(outputDir)
-        name = Path(self.filename).stem
-        if not suffix:
-            suffix = datetime.now().strftime("%Y%m%dT%H%M")
-        outputFileName: Path = Path(f"{name}_{suffix}.rsk")
-        resolvedOutputFilePath = outputDir_path / outputFileName
-        if resolvedOutputFilePath.is_file():
-            raise FileExistsError(
-                f"{resolvedOutputFilePath} already exists, please revise suffix for a different name."
-            )
+    # Source is the original RSK file the caller passes in; output is built from
+    # outputDir + the opened file's stem + suffix.
+    copySourcePath: Path = Path(inputPath)
+    outputDirPath: Path = Path(outputDir)
+    name = Path(self.filename).stem
+    if not suffix:
+        suffix = datetime.now().strftime("%Y%m%dT%H%M")
+    resolvedOutputFilePath: Path = outputDirPath / Path(f"{name}_{suffix}.rsk")
+    if resolvedOutputFilePath.is_file():
+        raise FileExistsError(
+            f"{resolvedOutputFilePath} already exists, please revise suffix for a different name."
+        )
 
     if not copySourcePath.is_file():
         raise FileNotFoundError(
