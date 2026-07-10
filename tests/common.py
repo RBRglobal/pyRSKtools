@@ -27,6 +27,19 @@ _RSK_FILES_EXCLUDE: FrozenSet[str] = frozenset(
         "RBRbarometer_partial.rsk",
         "RSK-13583-pre-barometer.rsk",
         "RSK-13583-golden.rsk",
+        # RSKTOOLS-475 in-air ODO fixture (used by the in-air calibration tests
+        # via an explicit path; not a generic open/read sweep input).
+        "EcoCTD_066098_20211030_0101.rsk",
+        # RSKTOOLS-465 barometer fixtures (used by test_rsk_barometer via explicit
+        # paths). Excluded from the generic open/read sweep — they are barometer
+        # sources/marine pairs, and baro_sl3_corrected is schema 2.19.0 which has
+        # no reader yet.
+        "baro_sl3_uncorrected_EPd_2.18.2.rsk",
+        "baro_sl3_corrected_EPd_2.19.0.rsk",
+        "baro_sl3_source_full_3.2.0.rsk",
+        "baro_sl4_uncorrected_full_3.3.0.rsk",
+        "baro_sl4_corrected_full_3.3.0.rsk",
+        "baro_sl4_source_full_3.2.0.rsk",
     }
 )
 _CSV_FILES_EXCLUDE: FrozenSet[str] = frozenset({"barometer-partial.csv"})
@@ -42,6 +55,8 @@ RSK_FILES_VERSION: Tuple[Path] = tuple(_VERSION_DIR.glob(".rsk"))
 GOLDEN_RSK: Path = _RSK_DIR / "EPd_wave_2.0.0_profiling.rsk"
 GOLDEN_RSK_TYPE: str = "EPdesktop"
 GOLDEN_RSK_VERSION: str = "2.0.0"
+
+INAIR_ODO_RSK: Path = _RSK_DIR / "EcoCTD_066098_20211030_0101.rsk"
 
 CSV_FILES: Tuple[Path] = tuple(
     p for p in _CSV_DIR.glob("*.csv") if p.name not in _CSV_FILES_EXCLUDE

@@ -36,6 +36,42 @@ def to_plain_text(text):  # type: ignore
     return plain_text
 
 
+def _sanitize_schedule_label(label: str) -> str:
+    """Make a schedule label safe to embed in a filename.
+
+    Replaces every character that is not in ``[A-Za-z0-9_-]`` with an
+    underscore, so e.g. ``"s.CTD"`` becomes ``"s_CTD"``.
+    """
+    return re.sub(r"[^A-Za-z0-9_-]", "_", label)
+
+
+def _schedule_filename_suffix(self: RSK, scheduleId: int) -> str:
+    """Return the per-schedule filename suffix for CSV export, or "".
+
+    For single-schedule files (``scheduleNumber <= 1``) returns "" so the legacy
+    un-suffixed filename is preserved. For multi-schedule files, returns
+    ``"_schedule_<sanitized_label>"``.
+
+    The numeric scheduleId is kept out of the filename where possible, but the
+    suffix must also be *unique* across schedules or one schedule's export would
+    silently overwrite another's. So when a schedule's label is empty, or its
+    sanitized label collides with another schedule's (e.g. ``"s.CTD"`` and
+    ``"s-CTD"`` both sanitize to ``"s_CTD"``), the numeric id is appended purely
+    to disambiguate the filename.
+    """
+    if self.scheduleNumber <= 1:
+        return ""
+    sanitized = [
+        _sanitize_schedule_label(self._schedule_label(sid))
+        for sid in range(1, self.scheduleNumber + 1)
+    ]
+    label = sanitized[scheduleId - 1]
+    if not label or sanitized.count(label) > 1:
+        # empty or colliding -> append the id to guarantee a unique filename
+        label = f"{label}_{scheduleId}" if label else f"{scheduleId}"
+    return f"_schedule_{label}"
+
+
 def _measured_derived_to_nature(is_measured: int, is_derived: int) -> Optional[str]:
     """Convert isMeasured/isDerived flags back to a nature string for v3.2.0 schema.
 
@@ -169,8 +205,9 @@ def RSK2CSV(
                     self.instrument.serialID,
                 )
             )
-            if self.scheduleNumber != 1:
-                fd.write(f"// Schedule: {scheduleId}\n")
+            schedule_label = self._schedule_label(scheduleId)
+            if schedule_label:
+                fd.write(f"// Schedule: {schedule_label}\n")
             if scheduleInfo is not None:
                 fd.write(f"// Sample period: {scheduleInfo.samplingperiod()} second\n")
             fd.write(f"// Processing history:\n")
@@ -216,13 +253,9 @@ def RSK2CSV(
                 ]
 
             # Too complicated!
+            scheduleSuffix = _schedule_filename_suffix(self, scheduleId)
             for i, profilesDict in enumerate(profileIndicesDictList):
-                if self.scheduleNumber != 1:
-                    outputFilename = (
-                        Path(self.filename).stem + f"_schedule{scheduleId}_profile{i}" ".csv"
-                    )
-                else:
-                    outputFilename = Path(self.filename).stem + f"_profile{i}" ".csv"
+                outputFilename = Path(self.filename).stem + f"{scheduleSuffix}_profile{i}" ".csv"
                 fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}", scheduleId)
 
                 for castDir, indices in profilesDict.items():
@@ -234,10 +267,8 @@ def RSK2CSV(
                 fd.close()
                 print(f"Wrote: {outputDir}/{outputFilename}")
         else:
-            if self.scheduleNumber != 1:
-                outputFilename = Path(self.filename).stem + f"_schedule{scheduleId}" ".csv"
-            else:
-                outputFilename = Path(self.filename).stem + ".csv"
+            scheduleSuffix = _schedule_filename_suffix(self, scheduleId)
+            outputFilename = Path(self.filename).stem + f"{scheduleSuffix}" ".csv"
             fd = _createCSVWithMetadata(f"{outputDir}/{outputFilename}", scheduleId)
 
             for row in data[["timestamp"] + channelNames]:
@@ -263,6 +294,11 @@ def _writedata(db: sqlite3.Connection, tableMap: dict, rsk: RSK) -> None:
     cur = db.cursor()
     columnValues: List[Any] = []
 
+    # Check if v300 schema
+    v300_schema = False
+    if semver2int(rsk.dbInfo.version) >= semver2int("3.0.0"):
+        v300_schema = True
+
     if rsk.dbInfo:
         tableName = "dbInfo"
         columnNames = ", ".join(tableMap[tableName]["columns"].keys())
@@ -274,7 +310,13 @@ def _writedata(db: sqlite3.Connection, tableMap: dict, rsk: RSK) -> None:
             # output. 3.0.0+ sources are rejected up front, so this is always v2.
             "EPdesktop",
         ]
-        cur.execute(f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues)
+        if v300_schema:
+            # force the created RSK to be EPdesktop to avoid later read conflicts
+            cur.execute(f"INSERT INTO {tableName} ({columnNames}) VALUES ('2.16.0','EPdesktop')")
+        else:
+            cur.execute(
+                f"INSERT INTO {tableName} ({columnNames}) VALUES ({columnBinds})", columnValues
+            )
 
     if rsk.instrument:
         tableName = "instruments"
@@ -854,8 +896,58 @@ def RSK2RSK(self: RSK, outputDir: str = ".", suffix: Optional[str] = None) -> st
     with sqlite3.connect(outputFilePath) as db:
         _createschema(db, tableMap)
         _writedata(db, tableMap, self)
+        # v2 barometer persistence: an attached barometer is written as the
+        # barometer/barometerData tables and the schema is bumped to 2.19.0
+        # (Ruskin's v2 barometer bump) when below it — matching what Ruskin
+        # produces for a corrected v2 file. The pres002 channel and its applied-
+        # patm data column are already written via the table map above.
+        if self.barometer is not None:
+            cursor = db.cursor()
+            _write_barometer_tables(cursor, self)
+            if semver2int(self.dbInfo.version) < semver2int("2.19.0"):
+                cursor.execute("UPDATE dbInfo SET version = ?", ("2.19.0",))
 
     return outputFilePath.name
+
+
+def _build_create_table_sql(name: str, schema: dict) -> str:
+    """Build a CREATE TABLE IF NOT EXISTS statement from a table schema dict."""
+    cols = ", ".join(f"{col} {typ}" for col, typ in schema["columns"].items())
+    constraints = schema.get("constraints", [])
+    if constraints:
+        cols += ", " + ", ".join(constraints)
+    return f"CREATE TABLE IF NOT EXISTS {name} ({cols})"
+
+
+def _write_barometer_tables(cursor: "sqlite3.Cursor", rsk: "RSK") -> None:
+    """Create + populate the ``barometer`` / ``barometerData`` tables (and the
+    timestamp index) from the in-memory barometer state.
+
+    Shared by ``RSK2RSKFULL`` (v3 → 3.3.0) and ``RSK2RSK`` (v2 → 2.19.0). The
+    caller is responsible for the schema-version bump and for only calling this
+    when ``rsk.barometer is not None``.
+    """
+    from pyrsktools._rsk._table_map import _STATIC_TABLE_MAP_v300
+
+    barometer_schema = _STATIC_TABLE_MAP_v300["barometer"]
+    barometer_data_schema = _STATIC_TABLE_MAP_v300["barometerData"]
+    cursor.execute(_build_create_table_sql("barometer", barometer_schema))
+    cursor.execute(_build_create_table_sql("barometerData", barometer_data_schema))
+    for idx_sql in barometer_data_schema.get("indexes", {}).values():
+        # idx_sql is a complete CREATE INDEX; wrap with IF NOT EXISTS.
+        if " IF NOT EXISTS " not in idx_sql.upper():
+            idx_sql = idx_sql.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS", 1)
+        cursor.execute(idx_sql)
+    b = rsk.barometer
+    cursor.execute(
+        "INSERT INTO barometer (id, serialId, name, sourceFile, importTimestamp) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (b.id, b.serialId, b.name, b.sourceFile, b.importTimestamp),
+    )
+    cursor.executemany(
+        "INSERT INTO barometerData (id, barometerId, timestamp, pressure) " "VALUES (?, ?, ?, ?)",
+        [(bd.id, bd.barometerId, bd.timestamp, bd.pressure) for bd in rsk.barometerData],
+    )
 
 
 def RSK2RSKFULL(
@@ -886,6 +978,10 @@ def RSK2RSKFULL(
 
     * channel (schema-aware: introspects actual columns, handles both v3.0.0 and v3.2.0)
     * instrumentChannel (updates labels, inserts rows for new derived channels)
+    * schedule and scheduleContinuous (rewritten from in-memory state, including any
+      schedule added in-session such as sch_patm from importbarometer)
+    * channelGroup, channelGroupChannel, scheduleChannelGroup (the v3.2.0+ schedule/channel
+      linkage tables, rewritten from in-memory state)
     * data (all entries in dataArrays for multi-schedule RSK)
     * region
     * regionCal
@@ -896,6 +992,8 @@ def RSK2RSKFULL(
     * regionPlateau
     * regionProfile
     * regionAtmosphere
+    * barometer and barometerData (written when a barometer is attached, otherwise scrubbed)
+    * dbInfo (version bumped to 3.3.0 when a barometer is attached)
 
     The dataDownsample* cache tables are dropped during export, while the rows in
     downsample_caches are deleted (the table itself is retained), as their column
@@ -911,24 +1009,22 @@ def RSK2RSKFULL(
     """
     from pyrsktools._rsk._table_map import create_rsk_table_map_v300
 
-    inputPath: Path = Path(inputPath)
-    outputDir: Path = Path(outputDir)
-    # Get the name of the currently opened RSK (without the .rsk suffix)
+    # Source is the original RSK file the caller passes in; output is built from
+    # outputDir + the opened file's stem + suffix.
+    copySourcePath: Path = Path(inputPath)
+    outputDirPath: Path = Path(outputDir)
     name = Path(self.filename).stem
-    # If user did not give us a suffix, make it the current date
     if not suffix:
         suffix = datetime.now().strftime("%Y%m%dT%H%M")
-    # Output file name is the current file name plus the suffixes
-    outputFileName: Path = Path(f"{name}_{suffix}.rsk")
-    outputFilePath: Path = outputDir / outputFileName
-
-    if outputFilePath.is_file():
+    resolvedOutputFilePath: Path = outputDirPath / Path(f"{name}_{suffix}.rsk")
+    if resolvedOutputFilePath.is_file():
         raise FileExistsError(
-            f"{outputFilePath} already exists, please revise suffix for a different name."
+            f"{resolvedOutputFilePath} already exists, please revise suffix for a different name."
         )
-    if not inputPath.is_file():
+
+    if not copySourcePath.is_file():
         raise FileNotFoundError(
-            f"Original RSK file {inputPath} does not exist, please ensure to specify the original RSK file you opened for this session."
+            f"Original RSK file {copySourcePath} does not exist, please ensure to specify the original RSK file you opened for this session."
         )
 
     if semver2int(self.dbInfo.version) < semver2int("3.0.0"):
@@ -937,8 +1033,8 @@ def RSK2RSKFULL(
         )
 
     # Copy the original RSK and connect to the database
-    shutil.copy(inputPath, outputFilePath)
-    conn = sqlite3.connect(outputFilePath)
+    shutil.copy(copySourcePath, resolvedOutputFilePath)
+    conn = sqlite3.connect(resolvedOutputFilePath)
     cursor = conn.cursor()
 
     cursor.execute("PRAGMA foreign_keys = OFF")
@@ -983,37 +1079,197 @@ def RSK2RSKFULL(
         channel_col_indices.append(channel._col_index)
         cursor.execute(insert_sql, value_extractor(channel))
 
-    # Update instrumentChannel labels for channels that may have been
-    # added or modified during the session (e.g., derived channels).
+    # Replace instrumentChannel rows with the current in-memory state.
+    # Scrub-and-reinsert lets us preserve exact sentinel values that the
+    # dataclass carries (e.g. pres002's activeCalibrationId=0, mode='None',
+    # gain=0.0). Tag-along channel.label updates flow through the dataclass
+    # because addchannel() mirrors the label there too.
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='instrumentChannel'")
     if cursor.fetchone():
-        # Get instrumentId and next channelOrder from existing rows
+        # Introspect actual columns so we only INSERT what the schema accepts
+        # (older schemas may not carry every field we model).
+        cursor.execute("PRAGMA table_info(instrumentChannel)")
+        ic_cols = [row[1] for row in cursor.fetchall()]
+        ic_col_to_attr = {
+            "instrumentId": "instrumentID",
+            "channelId": "channelID",
+            "channelOrder": "channelOrder",
+            "channelStatus": "channelStatus",
+            "activeCalibrationId": "activeCalibrationId",
+            "label": "label",
+            "moduleId": "moduleId",
+            "moduleAddress": "moduleAddress",
+            "mode": "mode",
+            "gain": "gain",
+        }
+        ic_insert_cols = [c for c in ic_cols if c in ic_col_to_attr]
+        # Default per column for fields the dataclass left as None.
+        ic_default = {
+            "label": "",
+            "moduleAddress": "",
+            "channelStatus": 0,
+        }
+
+        def _ic_value(ic: InstrumentChannel, col: str) -> Any:
+            v = getattr(ic, ic_col_to_attr[col], None)
+            return ic_default[col] if v is None and col in ic_default else v
+
+        cursor.execute("DELETE FROM instrumentChannel")
+        ic_placeholders = ", ".join("?" for _ in ic_insert_cols)
+        ic_col_list = ", ".join(ic_insert_cols)
+        ic_insert_sql = f"INSERT INTO instrumentChannel ({ic_col_list}) VALUES ({ic_placeholders})"
+        for ic in self.instrumentChannels:
+            cursor.execute(ic_insert_sql, tuple(_ic_value(ic, c) for c in ic_insert_cols))
+
+        # Ensure every channel in self.channels has a corresponding instrumentChannel row.
+        # Derived channels (e.g. salinity, temperature_corrected) are added to
+        # self.channels via appendchannel() but never to self.instrumentChannels, so the
+        # scrub-and-reinsert above would otherwise drop them. Insert a minimal row so
+        # Ruskin can find and display the channel.
         cursor.execute(
             "SELECT DISTINCT instrumentId FROM instrumentChannel WHERE instrumentId IS NOT NULL LIMIT 1"
         )
-        instr_row = cursor.fetchone()
-        instrument_id = instr_row[0] if instr_row else 1
-
+        _instr_row = cursor.fetchone()
+        _instrument_id = _instr_row[0] if _instr_row else 1
+        cursor.execute("SELECT channelId FROM instrumentChannel")
+        _existing_ids = {row[0] for row in cursor.fetchall()}
         for channel in updated_channels:
+            if channel.channelID in _existing_ids:
+                continue
+            # Build a row from whatever columns the schema accepts.
+            _new_ic_values = {
+                "instrumentId": _instrument_id,
+                "channelId": channel.channelID,
+                "channelOrder": channel.channelOrder,
+                "channelStatus": 0,
+                "label": getattr(channel, "label", "") or channel._dbName or "",
+                "moduleId": 0,
+                "moduleAddress": "",
+                "mode": "",
+                "activeCalibrationId": 0,
+                "gain": 0.0,
+            }
+            _emit_cols = [c for c in ic_insert_cols if c in _new_ic_values]
+            _emit_placeholders = ", ".join("?" for _ in _emit_cols)
+            _emit_col_list = ", ".join(_emit_cols)
             cursor.execute(
-                "SELECT id FROM instrumentChannel WHERE channelId = ?",
-                (channel.channelID,),
+                f"INSERT INTO instrumentChannel ({_emit_col_list}) VALUES ({_emit_placeholders})",
+                tuple(_new_ic_values[c] for c in _emit_cols),
             )
-            row = cursor.fetchone()
-            if row:
-                cursor.execute(
-                    "UPDATE instrumentChannel SET label = ? WHERE channelId = ?",
-                    (channel.label, channel.channelID),
-                )
-            else:
-                # New derived channel — insert a complete instrumentChannel row
-                cursor.execute(
-                    """INSERT INTO instrumentChannel
-                       (instrumentId, channelId, channelOrder, channelStatus,
-                        label, moduleId, moduleAddress, mode)
-                       VALUES (?, ?, ?, 0, ?, 0, '', '')""",
-                    (instrument_id, channel.channelID, channel.channelOrder, channel.label),
-                )
+
+    # Rewrite schedule + scheduleContinuous from the in-memory state. The
+    # input file's rows are kept by the file-copy at the top of this method,
+    # but any new schedule added in-session (e.g. sch_patm from importbarometer)
+    # needs to land in the output too. Scrub-and-reinsert is the simplest
+    # uniform fix.
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='schedule'")
+    if cursor.fetchone():
+        # Discover the actual schedule table column layout (varies across v3.x).
+        cursor.execute("PRAGMA table_info(schedule)")
+        sch_cols = [row[1] for row in cursor.fetchall()]
+        # Probe an existing row (if any) to inherit datasetId for new entries.
+        cursor.execute("SELECT * FROM schedule LIMIT 1")
+        sch_row = cursor.fetchone()
+        default_dataset_id = (
+            sch_row[sch_cols.index("datasetId")] if (sch_row and "datasetId" in sch_cols) else 1
+        )
+        # Map DB column -> value extractor on a Schedule instance.
+        sch_col_to_value = {
+            "id": lambda s: s.scheduleID,
+            "datasetId": lambda s: default_dataset_id,
+            "instrumentId": lambda s: s.instrumentID,
+            "label": lambda s: s.label,
+            "mode": lambda s: s.mode,
+            "stream": lambda s: "OFF",
+            "storage": lambda s: 0 if s.label == "sch_patm" else 1,
+            "gate": lambda s: s.gate,
+        }
+        sch_insert_cols = [c for c in sch_cols if c in sch_col_to_value]
+        cursor.execute("DELETE FROM schedule")
+        sch_col_list = ", ".join(sch_insert_cols)
+        sch_placeholders = ", ".join("?" for _ in sch_insert_cols)
+        sch_insert_sql = f"INSERT INTO schedule ({sch_col_list}) VALUES ({sch_placeholders})"
+        for schedule in self.schedules:
+            if schedule is None:
+                continue
+            cursor.execute(
+                sch_insert_sql,
+                tuple(sch_col_to_value[c](schedule) for c in sch_insert_cols),
+            )
+
+    # scheduleContinuous mirrors the continuous schedules from self.scheduleInfos.
+    cursor.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='scheduleContinuous'"
+    )
+    if cursor.fetchone():
+        cursor.execute("PRAGMA table_info(scheduleContinuous)")
+        sc_cols = [row[1] for row in cursor.fetchall()]
+        sc_col_to_value = {
+            "id": lambda si: si.continuousID,
+            "scheduleId": lambda si: si.scheduleID,
+            "samplingPeriod": lambda si: si.samplingPeriod,
+            "castDetection": lambda si: "off",
+        }
+        sc_insert_cols = [c for c in sc_cols if c in sc_col_to_value]
+        cursor.execute("DELETE FROM scheduleContinuous")
+        sc_col_list = ", ".join(sc_insert_cols)
+        sc_placeholders = ", ".join("?" for _ in sc_insert_cols)
+        sc_insert_sql = f"INSERT INTO scheduleContinuous ({sc_col_list}) VALUES ({sc_placeholders})"
+        for si in self.scheduleInfos:
+            if si is None:
+                continue
+            # Only emit rows for continuous schedules — others (burst/wave/etc.)
+            # have separate tables that this writer doesn't currently rebuild.
+            if getattr(si, "continuousID", None) is None:
+                continue
+            cursor.execute(
+                sc_insert_sql,
+                tuple(sc_col_to_value[c](si) for c in sc_insert_cols),
+            )
+
+    # Rewrite the channelGroup family (v3.2.0+ schedule/channel linkage tables)
+    # from in-memory state. importbarometer adds a gr_patm group + linkage row;
+    # without this block those rows never make it to disk.
+    for tbl_name, attr, value_map in (
+        (
+            "channelGroup",
+            "channelGroups",
+            {"id": "id", "label": "label"},
+        ),
+        (
+            "channelGroupChannel",
+            "channelGroupChannels",
+            {
+                "id": "id",
+                "channelGroupId": "channelGroupId",
+                "instrumentChannelId": "instrumentChannelId",
+            },
+        ),
+        (
+            "scheduleChannelGroup",
+            "scheduleChannelGroups",
+            {
+                "id": "id",
+                "scheduleId": "scheduleId",
+                "channelGroupId": "channelGroupId",
+            },
+        ),
+    ):
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (tbl_name,))
+        if not cursor.fetchone():
+            continue
+        rows = getattr(self, attr, None) or []
+        cursor.execute(f"PRAGMA table_info({tbl_name})")
+        tbl_cols = [r[1] for r in cursor.fetchall()]
+        emit_cols = [c for c in tbl_cols if c in value_map]
+        cursor.execute(f"DELETE FROM {tbl_name}")
+        if not rows:
+            continue
+        col_list = ", ".join(emit_cols)
+        placeholders = ", ".join("?" for _ in emit_cols)
+        sql = f"INSERT INTO {tbl_name} ({col_list}) VALUES ({placeholders})"
+        for row in rows:
+            cursor.execute(sql, tuple(getattr(row, value_map[c]) for c in emit_cols))
 
     # Drop stale downsample cache tables — their channel columns no longer match.
     cursor.execute(
@@ -1024,6 +1280,24 @@ def RSK2RSKFULL(
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='downsample_caches'")
     if cursor.fetchone():
         cursor.execute("DELETE FROM downsample_caches")
+
+    # Empty-state policy: if no barometer is attached, scrub any barometer rows
+    # that the input file may have carried.
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='barometer'")
+    if cursor.fetchone():
+        cursor.execute("DELETE FROM barometerData")
+        cursor.execute("DELETE FROM barometer")
+
+    # Bump schema to 3.3.0 only when a barometer is attached (it's the new
+    # feature) and the input is below 3.3.0 — only ever bump the version up,
+    # never downgrade a higher-versioned input down to 3.3.0.
+    if self.barometer is not None and semver2int(self.dbInfo.version) < semver2int("3.3.0"):
+        cursor.execute("UPDATE dbInfo SET version = ?", ("3.3.0",))
+    # Otherwise: leave dbInfo.version unchanged (input's version).
+
+    # Full-state barometer write: create tables/index and insert rows.
+    if self.barometer is not None:
+        _write_barometer_tables(cursor, self)
 
     # Introspect the original data table schema before dropping it.
     # v3.0.0 uses: id, datasetId, scheduleId, timestamp, sampleIndex, channel01..N
@@ -1062,7 +1336,9 @@ def RSK2RSKFULL(
         for i in range(1, self.scheduleNumber + 1):
             schedule_data = self.dataArrays[i - 1]
             if schedule_data is None:
-                print(f"Warning: Schedule data dataArrays[{i - 1}] does not exist.")
+                print(
+                    f"Warning: requested schedule data does not exist{self._schedule_qualifier(i)}."
+                )
                 continue
 
             cursor.executemany(
@@ -1116,7 +1392,9 @@ def RSK2RSKFULL(
         for i in range(1, self.scheduleNumber + 1):
             schedule_data = self.dataArrays[i - 1]
             if schedule_data is None:
-                print(f"Warning: Schedule data dataArrays[{i - 1}] does not exist.")
+                print(
+                    f"Warning: requested schedule data does not exist{self._schedule_qualifier(i)}."
+                )
                 continue
 
             cursor.executemany(
@@ -1256,4 +1534,4 @@ def RSK2RSKFULL(
     conn.commit()
     conn.close()
 
-    return outputFilePath.name
+    return resolvedOutputFilePath.name

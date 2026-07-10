@@ -18,6 +18,13 @@ from . import datatypes
 from . import utils
 from . import channels
 from .utils import semver2int
+from .datatypes import (  # noqa: F401
+    Barometer,
+    BarometerData,
+    ChannelGroup,
+    ChannelGroupChannel,
+    ScheduleChannelGroup,
+)
 
 # Module imports needed for type checking only (i.e., not exported)
 if TYPE_CHECKING:
@@ -25,7 +32,7 @@ if TYPE_CHECKING:
     from .datatypes import *
 
 __copyright__ = "Copyright (c) 2025 RBR Ltd."
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 __all__ = ["RSK", "datatypes", "utils", "channels"]
 
 
@@ -69,6 +76,7 @@ class RSK:
         correctTM,
         correcttau,
         correcttempADCcal,
+        inairO2calibration,
         generate2D,
         centrebursttimestamp,
     )
@@ -82,6 +90,7 @@ class RSK:
         _channelsubplots,
     )
     from ._rsk.export import RSK2CSV, RSK2RSK, RSK2RSKFULL  # type: ignore
+    from ._rsk.read import _load_barometer_from_disk  # type: ignore
     from ._rsk.other import (  # type: ignore
         copy,
         create,
@@ -90,6 +99,8 @@ class RSK:
         appendlog,
         printchannels,
         getregionsbytypes,
+        importbarometer,
+        removebarometer,
     )
 
     # Extra/private methods (i.e., not relevant to end-users)
@@ -118,6 +129,8 @@ class RSK:
         _resolve_default_schedule,
         _resolve_default_schedule_pressure,
         _resolve_default_schedule_ct,
+        _schedule_label,
+        _schedule_qualifier,
     )
 
     # Set class methods
@@ -237,6 +250,9 @@ class RSK:
         self.ranging: List[Range] = []
         self.instrumentSensors: List[InstrumentSensor] = []
         self.instrumentChannels: List[InstrumentChannel] = []
+        self.channelGroups: List[ChannelGroup] = []
+        self.channelGroupChannels: List[ChannelGroupChannel] = []
+        self.scheduleChannelGroups: List[ScheduleChannelGroup] = []
         self.diagnosticsChannels: List[DiagnosticsChannels] = []
         self.diagnosticsData: List[DiagnosticsData] = []
         self.geoData: List[GeoData] = []
@@ -246,6 +262,10 @@ class RSK:
             self.schedules
         )
         self.processedData: npt.NDArray = np.array([])
+
+        # ----- Barometer attributes (RSKTOOLS-465) -----
+        self.barometer: Optional[Barometer] = None
+        self.barometerData: List[BarometerData] = []
 
     def __enter__(self: RSK) -> RSK:
         self.open()
@@ -406,7 +426,8 @@ class RSK:
         if 0 <= idx < len(self.dataArrays):
             return self.dataArrays[idx]  # type: ignore
         raise AttributeError(
-            f"Schedule {scheduleId} data has not been read or does not exist. Make sure to read the data first."
+            f"Requested schedule data has not been read or does not exist"
+            f"{self._schedule_qualifier(scheduleId)}. Make sure to read the data first."
         )
 
 

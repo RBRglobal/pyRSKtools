@@ -32,7 +32,11 @@ BprCorrectedPressure
 
 BarometerPressure
 ====================================
-.. autoclass:: pyrsktools.channels.BarometerPressure 
+.. autoclass:: pyrsktools.channels.BarometerPressure
+
+AtmosphericPressure
+====================================
+.. autoclass:: pyrsktools.channels.AtmosphericPressure
 
 BprTemperature
 ====================================
@@ -64,7 +68,15 @@ DissolvedO2Concentration
 
 DissolvedO2Saturation
 ====================================
-.. autoclass:: pyrsktools.channels.DissolvedO2Saturation 
+.. autoclass:: pyrsktools.channels.DissolvedO2Saturation
+
+DissolvedO2ConcentrationCorrected
+====================================
+.. autoclass:: pyrsktools.channels.DissolvedO2ConcentrationCorrected
+
+DissolvedO2SaturationCorrected
+====================================
+.. autoclass:: pyrsktools.channels.DissolvedO2SaturationCorrected
 
 BuoyancyFrequencySquared
 ====================================

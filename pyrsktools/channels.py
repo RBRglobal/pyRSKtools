@@ -76,6 +76,12 @@ BarometerTemperature = Channel(
     units="°C",
     _dbName="Barometer temperature",
 )
+AtmosphericPressure = Channel(
+    shortName="pres002",
+    longName="atmospheric_pressure",
+    units="dbar",
+    _dbName="Atmospheric pressure",
+)
 Salinity = Channel(
     shortName="sal_00",
     longName="salinity",
@@ -111,6 +117,18 @@ DissolvedO2Saturation = Channel(
     longName="dissolved_o2_saturation",
     units="%",
     _dbName="Dissolved O₂ saturation",
+)
+DissolvedO2ConcentrationCorrected = Channel(
+    shortName="doxy27",
+    longName="dissolved_o2_concentration_corrected",
+    units="µmol/l",
+    _dbName="Dissolved O₂ concentration corrected",
+)
+DissolvedO2SaturationCorrected = Channel(
+    shortName="doxy13",
+    longName="dissolved_o2_saturation_corrected",
+    units="%",
+    _dbName="Dissolved O₂ saturation corrected",
 )
 BuoyancyFrequencySquared = Channel(
     shortName="buoy00",

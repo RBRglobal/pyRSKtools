@@ -9,7 +9,7 @@ Users may plot data as a time series or as depth profiles using tailored plottin
 plotted easily to visualise transects or moored profiler data. A full suite of data post-processing functionality, such as
 methods to match sensor time constants and bin average, are available to enhance data quality.
 
-You may review the `pyRSKtools getting started guide`_ for an introduction on how to connect to an RSK file via the :class:`.RSK` class.
+You may review the :doc:`pyRSKtools getting started guide </guides/getting-started-guide>` for an introduction on how to connect to an RSK file via the :class:`.RSK` class.
 
 pyRSKtools includes a series of methods to post-process RBR logger data. Below we show how to implement some common processing steps to obtain the highest quality data possible.
 All post-processing methods are customisable via input arguments. Documentation for
@@ -29,7 +29,7 @@ explicitly (e.g., ``schedule="s.CTD"``).
 Basic Usage
 ============
 
-To instantiate and open an RSK file, there are two approaches (see `pyRSKtools getting started guide`_ for more information). The context manager approach is shown below:
+To instantiate and open an RSK file, there are two approaches (see :doc:`pyRSKtools getting started guide </guides/getting-started-guide>` for more information). The context manager approach is shown below:
 
 .. code-block:: python
 
@@ -330,7 +330,7 @@ also specify additional comments to be placed after the metadata in the file hea
 
 .. code-block:: python
 
-    rsk.RSK2CSV(channels = ["depth","temperature","salinity","dissolved_o2_saturation"], profiles= range(0,3), comment= "Hey Jude")
+    rsk.RSK2CSV(channels = ["depth","temperature","salinity","dissolved_o2_saturation"], profiles= range(0,3), comment="Processed with pyRSKtools")
 
 pyRSKtools also has export methods to write Ruskin RSK files: :meth:`.RSK.RSK2RSK` for EPdesktop schema files,
 or :meth:`.RSK.RSK2RSKFULL` for 3.0.0+ schema files (required for multi-schedule datasets).
@@ -347,21 +347,11 @@ Other Resources
 
 We recommend reading the:
 
-* `pyRSKtools API reference`_ for detailed pyRSKtools method documentation.
+* :doc:`pyRSKtools API reference </rsk>` for detailed pyRSKtools method documentation.
 
-* `pyRSKtools getting started guide`_ for an introduction on how to make a connection to an RSK file via an instantiated :class:`.RSK` class object, make plots, and access the data.
+* :doc:`pyRSKtools getting started guide </guides/getting-started-guide>` for an introduction on how to make a connection to an RSK file via an instantiated :class:`.RSK` class object, make plots, and access the data.
 
-About this document
-===================
-
-The full source code for this documentation is located at the base of the repository in the docs directory. 
-All documentation is built and generated using `Sphinx`_. For further information, please see `Documentation contributions`_
-
-.. _pyRSKtools getting started guide: https://brook.rbr-global.com/pyrsktools/guides/getting-started-guide.html
 .. _with statement context manager: https://docs.python.org/3/reference/datamodel.html#context-managers
 .. _Youtube: https://www.youtube.com/watch?v=uJXh5wV_2NE
 .. _PDF: https://rbr-global.com/wp-content/uploads/2020/05/6.-2020-05-06-RBR-Webinar-CTD-Dyn.-Corr.pdf
 .. _TEOS-10 GSW: https://teos-10.org/
-.. _pyRSKtools API reference: https://docs.rbr-global.com/pyrsktools/rsk.html
-.. _Sphinx: https://www.sphinx-doc.org/en/master/
-.. _Documentation contributions: https://docs.rbr-global.com/pyrsktools/contributing.html#documentation-contributions 

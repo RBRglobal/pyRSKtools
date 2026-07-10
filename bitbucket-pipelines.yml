@@ -1,103 +1,96 @@
 image: python:3.8.20
 
 definitions:
+    caches:
+        rsks: tests/rsks/
     steps:
-        - pip install --upgrade pip
         - step: &formatCheck
               name: Format check
-              caches:
-                  - pip
+              caches: [pip]
               script:
                   - pip install black==22.10.0
                   - make format-check
         - step: &typeCheck
               name: Type check
-              caches:
-                  - pip
+              # Pinned to 3.8 on purpose: mypy.ini loads numpy's typing plugin, so the
+              # result depends on the installed numpy. `pip install .` resolves numpy
+              # 1.24.4 here, which is the version the type-check is maintained against.
+              image: python:3.8.20
+              caches: [pip]
               script:
                   - pip install .
                   - pip install mypy==0.982
                   - make type-check
-        - step: &unitTest3.8
+
+        # ---- Unit-test matrix -------------------------------------------------
+        # setup.py pins numpy<2 on Python 3.8/3.9 and numpy>=2 on 3.10+
+        # (RSKTOOLS-418), so this matrix exercises both numpy lines. The 3.8 step
+        # additionally pins the golden-generating numpy/scipy so the byte-exact
+        # golden tests (test_routines_golden.py) run deterministically there; on
+        # every other image they skip (version mismatch) by design.
+        - step: &unitTest38
               image: python:3.8.20
               name: Unit test 3.8
-              caches:
-                  - pip
-                  - rsks
+              caches: [pip, rsks]
               script:
-                  - apt -y update && apt install -y git-lfs
+                  - apt-get update -y && apt-get install -y git-lfs
                   - pip install .
-                  # Pin the golden-generating versions so the byte-exact golden tests
-                  # (test_routines_golden.py) run deterministically on this image; on the
-                  # other Python images they skip (version mismatch) by design.
                   - pip install 'scipy==1.10.1' 'numpy==1.22.3'
                   - python --version
                   - make test
-        - step: &unitTest3.9
+        - step: &unitTest39
               image: python:3.9.20
               name: Unit test 3.9
-              caches:
-                  - pip
-                  - rsks
-              script:
-                  - apt -y update && apt install -y git-lfs
+              caches: [pip, rsks]
+              # Anchored: shared verbatim by every numpy-default step (3.9 - 3.14).
+              script: &unitTestScript
+                  - apt-get update -y && apt-get install -y git-lfs
                   - pip install .
                   - python --version
                   - make test
-        - step: &unitTest3.10
+        - step: &unitTest310
               image: python:3.10.15
               name: Unit test 3.10
-              caches:
-                  - pip
-                  - rsks
-              script:
-                  - apt -y update && apt install -y git-lfs
-                  - pip install .
-                  - python --version
-                  - make test 
-        - step: &unitTest3.11
+              caches: [pip, rsks]
+              script: *unitTestScript
+        - step: &unitTest311
               image: python:3.11.10
               name: Unit test 3.11
-              caches:
-                  - pip
-                  - rsks
-              script:
-                  - apt -y update && apt install -y git-lfs
-                  - pip install .
-                  - python --version
-                  - make test              
-        - step: &unitTest3.12
+              caches: [pip, rsks]
+              script: *unitTestScript
+        - step: &unitTest312
               image: python:3.12.7
               name: Unit test 3.12
-              caches:
-                  - pip
-                  - rsks
-              script:
-                  - apt -y update && apt install -y git-lfs
-                  - pip install .
-                  - python --version
-                  - make test        
-    caches:
-        rsks: tests/rsks/
+              caches: [pip, rsks]
+              script: *unitTestScript
+        # 3.13 / 3.14 track the latest patch of each minor (no pinned tag chosen
+        # yet); pin to a specific patch (e.g. python:3.13.1) for reproducibility.
+        - step: &unitTest313
+              image: python:3.13
+              name: Unit test 3.13
+              caches: [pip, rsks]
+              script: *unitTestScript
+        - step: &unitTest314
+              image: python:3.14
+              name: Unit test 3.14
+              caches: [pip, rsks]
+              script: *unitTestScript
 
+# Every push to master and every PR runs the whole matrix in parallel; both share
+# the same set via the &allChecks anchor.
 pipelines:
     branches:
         master:
-            - parallel:
+            - parallel: &allChecks
                   - step: *formatCheck
                   - step: *typeCheck
-                  - step: *unitTest3.8
-                  - step: *unitTest3.9
-                  - step: *unitTest3.10
-                  - step: *unitTest3.11
-                  - step: *unitTest3.12
+                  - step: *unitTest38
+                  - step: *unitTest39
+                  - step: *unitTest310
+                  - step: *unitTest311
+                  - step: *unitTest312
+                  - step: *unitTest313
+                  - step: *unitTest314
     pull-requests:
         "**":
-            - parallel:
-                  - step: *formatCheck
-                  - step: *typeCheck
-                  - step: *unitTest3.8
-                  - step: *unitTest3.9
-                  - step: *unitTest3.10
-                  - step: *unitTest3.11
-                  - step: *unitTest3.12
+            - parallel: *allChecks

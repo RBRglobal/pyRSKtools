@@ -13,9 +13,24 @@ setup(
     version=version,
     packages=find_packages(exclude=["env", "contrib", "docs", "tests"]),
     python_requires=">=3.8.0",
-    install_requires=["numpy>=1.21.0,<=1.26.4", "scipy", "gsw", "matplotlib", "cmocean"],
+    install_requires=[
+        # numpy 2 requires Python >=3.10. Keep the numpy 1.x line on 3.8/3.9
+        # (resolves to 1.26.4 on 3.9, 1.24.4 on 3.8) and adopt numpy 2 on 3.10+.
+        # (RSKTOOLS-418)
+        "numpy>=1.21.0,<2; python_version < '3.10'",
+        "numpy>=2; python_version >= '3.10'",
+        # scipy/matplotlib need numpy-2-aware releases on 3.10+. The 3.8 unit-test
+        # CI step pins scipy==1.10.1 for golden reproducibility, so only raise
+        # these floors on 3.10+ and leave them unpinned on 3.8/3.9.
+        "scipy; python_version < '3.10'",
+        "scipy>=1.13; python_version >= '3.10'",
+        "matplotlib; python_version < '3.10'",
+        "matplotlib>=3.9; python_version >= '3.10'",
+        "gsw",
+        "cmocean",
+    ],
     extras_require={
-        "dev": ["build", "twine", "black", "mypy", "sphinx", "sphinx-toolbox", "sphinx-paramlinks"],
+        "dev": ["build", "twine", "black", "mypy", "sphinx", "furo", "sphinx-toolbox", "sphinx-paramlinks"],
     },
     include_package_data=True,
     author="RBR",

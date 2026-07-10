@@ -10,6 +10,7 @@ import numpy as np
 import numpy.ma as ma
 import numpy.typing as npt
 import sys
+import warnings
 from enum import IntEnum
 from pathlib import Path
 import re
@@ -96,7 +97,17 @@ def open(self: RSK) -> None:
     self.appSettings = self._reader.appSettings()
     self.ranging = self._reader.ranging()
     self.regions = self._reader.regions()
+    self._load_barometer_from_disk()
     self.instrumentChannels = self._reader.instrumentChannels()
+    # v3.2.0+ schedule/channel-group linkage tables. Older readers don't
+    # implement these — fall back to empty lists rather than failing.
+    for attr, method_name in (
+        ("channelGroups", "channelGroups"),
+        ("channelGroupChannels", "channelGroupChannels"),
+        ("scheduleChannelGroups", "scheduleChannelGroups"),
+    ):
+        method = getattr(self._reader, method_name, None)
+        setattr(self, attr, method() if callable(method) else [])
     self.instrumentSensors = self._reader.instrumentSensors()
     self.diagnosticsChannels = self._reader.diagnosticsChannels()
     self.diagnosticsData = self._reader.diagnosticsData()
@@ -164,6 +175,10 @@ def readdata(
     If you would like to read in only a subsection of the database, the ``t1`` and ``t2`` arguments can be used
     to enter start and end times in the form of a NumPy datetime64 object.
 
+    When ``t1``/``t2`` are not given and the file has no valid deployment/epoch
+    start/end time (e.g. a barometer reference export), the entire data table is
+    read and a ``UserWarning`` is emitted; pass explicit ``t1``/``t2`` to bound the read.
+
     Example:
 
     >>> rsk.readdata()
@@ -178,6 +193,20 @@ def readdata(
         t1 = self.epoch.startTime
     if not t2:
         t2 = self.epoch.endTime
+
+    # A file with no deployment/epoch metadata (e.g. a barometer reference export)
+    # yields an all-NaT epoch. The default [t1, t2] window would then be NaT and the
+    # read's "timestamp BETWEEN t1 AND t2" filter would silently match nothing
+    # (RSKTOOLS-476). Fall back to a wide window so the full table is still read,
+    # and warn the user.
+    if (t1 is None or np.isnat(t1)) or (t2 is None or np.isnat(t2)):
+        warnings.warn(
+            "This RSK has no valid deployment/epoch start/end time; reading the entire "
+            "table. Pass explicit t1/t2 to bound the read.",
+            UserWarning,
+        )
+        t1 = np.datetime64("1970-01-01", "ms")
+        t2 = np.datetime64("2200-01-01", "ms")
 
     if t2 <= t1:
         raise ValueError("The end time (t2) must be greater (later) than the start time (t1).")
@@ -786,12 +815,21 @@ def getdataseriesindices(self: RSK, schedule: str = "default") -> List[List[int]
     scheduleId = self._resolve_schedule(schedule)
     data = self.dataArrays[scheduleId - 1]
 
-    indices = np.flatnonzero(
-        np.logical_and(
-            data["timestamp"] >= self.epoch.startTime,
-            data["timestamp"] <= self.epoch.endTime,
-        )
-    ).tolist()
+    # A file with no deployment/epoch metadata (e.g. a barometer reference export)
+    # has an all-NaT epoch; filtering "timestamp BETWEEN NaT AND NaT" selects
+    # nothing and returns an empty index list, which crashes callers that index
+    # indices[-1] (e.g. smooth/despike). Fall back to the whole series, mirroring
+    # the readdata() empty-epoch fallback (RSKTOOLS-476).
+    start, end = self.epoch.startTime, self.epoch.endTime
+    if start is None or end is None or np.isnat(start) or np.isnat(end):
+        indices = list(range(data.size))
+    else:
+        indices = np.flatnonzero(
+            np.logical_and(
+                data["timestamp"] >= start,
+                data["timestamp"] <= end,
+            )
+        ).tolist()
 
     return [indices]
 
@@ -812,6 +850,10 @@ def readprocesseddata(
     This field is composed of one sample for each burst with a timestamp set to be the first value of each burst period;
     the sample is the average of the values during the corresponding burst.
 
+    When ``t1``/``t2`` are not given and the file has no valid deployment/epoch
+    start/end time, the entire processed-data table is read and a ``UserWarning``
+    is emitted; pass explicit ``t1``/``t2`` to bound the read.
+
     Example:
 
     >>> rsk.readprocesseddata()
@@ -825,6 +867,20 @@ def readprocesseddata(
         t1 = self.epoch.startTime
     if not t2:
         t2 = self.epoch.endTime
+
+    # A file with no deployment/epoch metadata (e.g. a barometer reference export)
+    # yields an all-NaT epoch. The default [t1, t2] window would then be NaT and the
+    # read's "timestamp BETWEEN t1 AND t2" filter would silently match nothing
+    # (RSKTOOLS-476). Fall back to a wide window so the full table is still read,
+    # and warn the user.
+    if (t1 is None or np.isnat(t1)) or (t2 is None or np.isnat(t2)):
+        warnings.warn(
+            "This RSK has no valid deployment/epoch start/end time; reading the entire "
+            "table. Pass explicit t1/t2 to bound the read.",
+            UserWarning,
+        )
+        t1 = np.datetime64("1970-01-01", "ms")
+        t2 = np.datetime64("2200-01-01", "ms")
 
     if t2 <= t1:
         raise ValueError("The end time (t2) must be greater (later) than the start time (t1).")
@@ -953,3 +1009,36 @@ def close(self: RSK) -> None:
         self._db.close()
         self._db = None
         self._reader = None
+
+
+def _load_barometer_from_disk(self: "RSK") -> None:
+    """Populate self.barometer / self.barometerData from the barometer /
+    barometerData tables when both exist. Gated on table presence, not schema
+    version, so it loads Ruskin's v2 2.19.0 files as well as v3 3.3.0+; a no-op
+    when the tables are absent (e.g. 2.18.2 / 3.2.0)."""
+    db = self._reader._db
+    tables = {
+        row[0] for row in db.cursor().execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "barometer" not in tables or "barometerData" not in tables:
+        return
+    row = (
+        db.cursor()
+        .execute("SELECT id, serialId, name, sourceFile, importTimestamp FROM barometer LIMIT 1")
+        .fetchone()
+    )
+    if row is None:
+        return
+    self.barometer = Barometer(
+        id=row[0],
+        serialId=row[1],
+        name=row[2],
+        sourceFile=row[3],
+        importTimestamp=row[4],
+    )
+    self.barometerData = [
+        BarometerData(id=r[0], barometerId=r[1], timestamp=r[2], pressure=r[3])
+        for r in db.cursor().execute(
+            "SELECT id, barometerId, timestamp, pressure FROM barometerData ORDER BY id"
+        )
+    ]

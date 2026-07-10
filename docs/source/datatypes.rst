@@ -139,6 +139,42 @@ InstrumentSensor
 .. autoclass:: pyrsktools.datatypes.InstrumentSensor
     :class-doc-from: class
 
+InstrumentChannel
+====================================
+
+.. autoclass:: pyrsktools.datatypes.InstrumentChannel
+    :class-doc-from: class
+
+ChannelGroup
+====================================
+
+.. autoclass:: pyrsktools.datatypes.ChannelGroup
+    :class-doc-from: class
+
+ChannelGroupChannel
+====================================
+
+.. autoclass:: pyrsktools.datatypes.ChannelGroupChannel
+    :class-doc-from: class
+
+ScheduleChannelGroup
+====================================
+
+.. autoclass:: pyrsktools.datatypes.ScheduleChannelGroup
+    :class-doc-from: class
+
+Barometer
+====================================
+
+.. autoclass:: pyrsktools.datatypes.Barometer
+    :class-doc-from: class
+
+BarometerData
+====================================
+
+.. autoclass:: pyrsktools.datatypes.BarometerData
+    :class-doc-from: class
+
 Region
 ====================================
 

@@ -460,6 +460,56 @@ _STATIC_TABLE_MAP_v300: dict = {
         },
         "constraints": [],
     },
+    "channelGroup": {
+        "columns": {
+            "id": "INTEGER PRIMARY KEY",
+            "label": "TEXT",
+        },
+        "constraints": [],
+    },
+    "channelGroupChannel": {
+        "columns": {
+            "id": "INTEGER PRIMARY KEY",
+            "channelGroupId": "INTEGER NOT NULL",
+            "instrumentChannelId": "INTEGER NOT NULL",
+        },
+        "constraints": [
+            "FOREIGN KEY(channelGroupId) REFERENCES channelGroup(id)",
+            "FOREIGN KEY(instrumentChannelId) REFERENCES instrumentChannel(id)",
+        ],
+    },
+    "scheduleChannelGroup": {
+        "columns": {
+            "id": "INTEGER PRIMARY KEY",
+            "scheduleId": "INTEGER NOT NULL",
+            "channelGroupId": "INTEGER NOT NULL",
+        },
+        "constraints": [],
+    },
+    "barometer": {
+        "columns": {
+            "id": "INTEGER PRIMARY KEY",
+            "serialId": "TEXT",
+            "name": "TEXT",
+            "sourceFile": "TEXT",
+            "importTimestamp": "LONG",
+        },
+        "constraints": [],
+    },
+    "barometerData": {
+        "columns": {
+            "id": "INTEGER PRIMARY KEY",
+            "barometerId": "INTEGER NOT NULL",
+            "timestamp": "LONG NOT NULL",
+            "pressure": "DOUBLE NOT NULL",
+        },
+        "constraints": [
+            "FOREIGN KEY(barometerId) REFERENCES barometer(id) ON DELETE CASCADE ON UPDATE CASCADE",
+        ],
+        "indexes": {
+            "idx_barometerData_timestamp": "CREATE INDEX idx_barometerData_timestamp ON barometerData (timestamp)",
+        },
+    },
     "regionCal": {
         "columns": {
             "id": "INTEGER",

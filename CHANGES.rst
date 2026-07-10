@@ -2,6 +2,18 @@
 Changelog
 ##########
 
+Release 1.3.0
+==============================
+
+2026-07-10
+
+* Added in-air oxygen optode gain calibration: the ``inairO2calibration`` routine and ``RSK.inairO2calibration`` post-processor add a ``dissolved_o2_concentration_corrected`` / ``dissolved_o2_saturation_corrected`` channel.
+* Added barometric correction of sea pressure: ``RSK.importbarometer`` attaches an atmospheric-pressure series, ``RSK.deriveseapressure`` subtracts it, and ``RSK.removebarometer`` reverts. The barometer is read back and persisted on export.
+* Added NumPy 2 support on Python 3.10+ (NumPy 1.x is kept on 3.8/3.9).
+* User-facing output (logs, warnings, errors, plot legends, CSV headers/filenames) now identifies a schedule by its label instead of the numeric ``scheduleId``, and only on multi-schedule files.
+* ``RSK.readdata`` / ``RSK.readprocesseddata`` now read the whole table (with a warning) instead of nothing when a file has no deployment/epoch time.
+* Restyled the documentation site.
+
 Release 1.2.0
 ==============================
 

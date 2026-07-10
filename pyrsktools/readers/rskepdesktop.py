@@ -13,7 +13,10 @@ from pyrsktools.datatypes import *
 class RSKEPDesktopReader(Reader):
     TYPE: str = "EPdesktop"
     MIN_SUPPORTED_SEMVER: str = "1.13.4"
-    MAX_SUPPORTED_SEMVER: str = "2.18.2"
+    # 2.19.0 is the Ruskin barometer-correction bump of 2.18.2 (adds the
+    # barometer/barometerData tables; otherwise schema-identical), read by the
+    # same reader; barometer tables are loaded by _load_barometer_from_disk.
+    MAX_SUPPORTED_SEMVER: str = "2.19.0"
 
     def regions(
         self,

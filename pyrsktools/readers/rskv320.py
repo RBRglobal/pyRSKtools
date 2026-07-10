@@ -146,8 +146,28 @@ class RSKv320Reader(RSKv300Reader):
         "channelID": ["channelId", "instrumentChannel"],
         "channelOrder": ["channelOrder", "instrumentChannel"],
         "channelStatus": ["channelStatus", "instrumentChannel"],
-        # New fields in v3.2.0 (not mapped to datatype yet, but available):
-        # "activeCalibrationId", "label", "moduleId", "moduleAddress", "mode", "gain"
+        "activeCalibrationId": ["activeCalibrationId", "instrumentChannel"],
+        "label": ["label", "instrumentChannel"],
+        "moduleId": ["moduleId", "instrumentChannel"],
+        "moduleAddress": ["moduleAddress", "instrumentChannel"],
+        "mode": ["mode", "instrumentChannel"],
+        "gain": ["gain", "instrumentChannel"],
+    }
+
+    # ChannelGroup family mapping (v3.2.0+).
+    ChannelGroup_v320_MAPPING: dict = {
+        "id": ["id", "channelGroup"],
+        "label": ["label", "channelGroup"],
+    }
+    ChannelGroupChannel_v320_MAPPING: dict = {
+        "id": ["id", "channelGroupChannel"],
+        "channelGroupId": ["channelGroupId", "channelGroupChannel"],
+        "instrumentChannelId": ["instrumentChannelId", "channelGroupChannel"],
+    }
+    ScheduleChannelGroup_v320_MAPPING: dict = {
+        "id": ["id", "scheduleChannelGroup"],
+        "scheduleId": ["scheduleId", "scheduleChannelGroup"],
+        "channelGroupId": ["channelGroupId", "scheduleChannelGroup"],
     }
 
     def __init__(self, db: sqlite3.Connection, semver: str) -> None:
@@ -383,6 +403,30 @@ class RSKv320Reader(RSKv300Reader):
         columns = [col[0] for col in self.InstrumentChannel_v320_MAPPING.values()]
         return self._createDatatypesFromQueryv300(
             datatype, table, self.InstrumentChannel_v320_MAPPING, columns=columns
+        )
+
+    def channelGroups(self) -> List[ChannelGroup]:
+        """Get everything from the 'channelGroup' table (v3.2.0+)."""
+        datatype, table = ChannelGroup, "channelGroup"
+        columns = [col[0] for col in self.ChannelGroup_v320_MAPPING.values()]
+        return self._createDatatypesFromQueryv300(
+            datatype, table, self.ChannelGroup_v320_MAPPING, columns=columns
+        )
+
+    def channelGroupChannels(self) -> List[ChannelGroupChannel]:
+        """Get everything from the 'channelGroupChannel' table (v3.2.0+)."""
+        datatype, table = ChannelGroupChannel, "channelGroupChannel"
+        columns = [col[0] for col in self.ChannelGroupChannel_v320_MAPPING.values()]
+        return self._createDatatypesFromQueryv300(
+            datatype, table, self.ChannelGroupChannel_v320_MAPPING, columns=columns
+        )
+
+    def scheduleChannelGroups(self) -> List[ScheduleChannelGroup]:
+        """Get everything from the 'scheduleChannelGroup' table (v3.2.0+)."""
+        datatype, table = ScheduleChannelGroup, "scheduleChannelGroup"
+        columns = [col[0] for col in self.ScheduleChannelGroup_v320_MAPPING.values()]
+        return self._createDatatypesFromQueryv300(
+            datatype, table, self.ScheduleChannelGroup_v320_MAPPING, columns=columns
         )
 
     def _data(

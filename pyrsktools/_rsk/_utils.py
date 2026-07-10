@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import *
 import sys
 import warnings
+import numpy as np
 import numpy.typing as npt
 from numpy.lib import recfunctions as rfn
 
@@ -127,7 +128,9 @@ def channelexists(
     # Determine which data to use based on scheduleId
     data_target = self.dataArrays[scheduleId - 1]
     if data_target is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     # Get the column names from the selected data
     channelNames = data_target.dtype.names if not processedData else self.processedData.dtype.names
@@ -160,7 +163,9 @@ def channelallnan(
         data_array = self.dataArrays[i - 1]
 
         if data_array is None:
-            raise ValueError(f"dataArrays[{i - 1}] does not exist")
+            raise ValueError(
+                f"Requested schedule data does not exist{self._schedule_qualifier(i)}."
+            )
 
         # Check if the channel exists in the data
         if channel_name not in data_array.dtype.names:
@@ -262,7 +267,9 @@ def appendchannel(
     # Get the target structured array
     data_array = self.dataArrays[scheduleId - 1]
     if data_array is None:
-        raise ValueError(f"dataArrays[{scheduleId - 1}] does not exist")
+        raise ValueError(
+            f"Requested schedule data does not exist{self._schedule_qualifier(scheduleId)}."
+        )
 
     if self.channelexists(
         channel.longName, scheduleId=scheduleId
@@ -298,7 +305,9 @@ def appendnanchannel(self: RSK, channel: Channel, scheduleList: List[int]) -> No
             data_array = self.dataArrays[i - 1]
 
             if data_array is None:
-                raise ValueError(f"dataArrays[{i - 1}] does not exist")
+                raise ValueError(
+                    f"Requested schedule data does not exist{self._schedule_qualifier(i)}."
+                )
 
             # Append the channel if it does not already exist
             if channel.longName not in data_array.dtype.names:
@@ -558,6 +567,50 @@ def _resolve_default_schedule_ct(self: RSK) -> int:
     )
 
 
+def _schedule_label(self: RSK, scheduleId: int) -> str:
+    """Return the user-facing label for a schedule, or "" when none applies.
+
+    The numeric ``scheduleId`` is internal-only and must never appear in
+    user-facing output. This returns the schedule's ``.label`` only when the
+    file is multi-schedule (``self.scheduleNumber > 1``) and that label is
+    truthy; otherwise it returns an empty string so callers can omit the
+    schedule qualifier entirely. It never falls back to the numeric id.
+
+    Args:
+        scheduleId (int): 1-based internal schedule index.
+
+    Returns:
+        str: the schedule label, or "" when the qualifier should be omitted.
+    """
+    if self.scheduleNumber <= 1:
+        return ""
+    idx = scheduleId - 1
+    if not (0 <= idx < len(self.schedules)):
+        return ""
+    schedule = self.schedules[idx]
+    label = getattr(schedule, "label", None) if schedule is not None else None
+    return label or ""
+
+
+def _schedule_qualifier(self: RSK, scheduleId: int, prep: str = "for") -> str:
+    """Build a schedule qualifier phrase for embedding in user-facing messages.
+
+    Returns ``f" {prep} schedule {label}"`` (note the leading space) when the
+    schedule has a user-facing label and the file is multi-schedule, otherwise
+    returns "" so the surrounding message reads naturally without any qualifier.
+
+    Args:
+        scheduleId (int): 1-based internal schedule index.
+        prep (str, optional): preposition linking the message to the schedule,
+            e.g. "for" or "in". Defaults to "for".
+
+    Returns:
+        str: " {prep} schedule {label}" or "".
+    """
+    label = _schedule_label(self, scheduleId)
+    return f" {prep} schedule {label}" if label else ""
+
+
 def getrefdataset(
     self: RSK,
     channels: Union[str, List[str]],
@@ -742,7 +795,8 @@ def getcombineddataset(
         for schedule_id in schedule_ids:  # type: ignore
             if schedule_id > self.scheduleNumber:
                 raise ValueError(
-                    f"Schedule ID {schedule_id} does not exist. Maximum allowed is {self.scheduleNumber}."
+                    "Requested schedule does not exist. "
+                    "Use RSK.schedules to check available schedule labels."
                 )
 
         # Mask where scheduleId is not in the corresponding schedule_ids list
@@ -774,3 +828,403 @@ def sortdataid(self: RSK) -> None:
                 cumulative_id += num_rows
 
                 self.dataArrays[schedule - 1] = data
+
+
+# ---------------------------------------------------------------------------
+# In-air ODO calibration helpers (RSKTOOLS-475). Pure numpy; consumed by the
+# RSK.inairO2calibration post-processor. Not RSK methods — called as
+# _utils.<fn>(...). See docs/superpowers/specs/2026-06-15-inairoxygencalibration-routine-design.md
+# ---------------------------------------------------------------------------
+
+# Optode-temperature channel shortNames (the foil thermistor, not the CTD).
+OPTODE_TEMP_SHORTNAMES = frozenset(
+    {
+        "temp01",
+        "temp15",
+        "temp16",
+        "temp17",
+        "temp24",
+        "temp25",
+        "temp37",
+        "temp50",
+        "temp51",
+        "temp56",
+        "temp57",
+        "temp58",
+        "temp002",
+        "temp003",
+        "temp004",
+    }
+)
+
+# Window-detection thresholds (PSU) and counts.
+S_AIR = 1.0  # in-air: salinity < S_AIR (NaN, i.e. ~0 conductivity, also counts as air)
+S_WATER = 25.0  # in-water: salinity > S_WATER
+EQUILIBRATION_S = 60.0
+MIN_POINTS = 5
+MAX_AUTO_POINTS = 10
+# Minimum spacing between kept in-air points. On a logger sampling faster than
+# 1 / MIN_SAMPLE_GAP_S Hz the ODO reading repeats, so points closer than this are
+# duplicates that would bias the gain; the window is subsampled to >= this gap
+# (spec RSKTOOLS-475 §4.2).
+MIN_SAMPLE_GAP_S = 2.0
+R2_THRESHOLD = 0.9
+# Salinity the RBR ODO firmware assumes when no CTD is present; used to un-compensate
+# a concentration file that has no conductivity/salinity channel.
+NO_CTD_PSAL = 35.0
+
+# The routine's Garcia-Gordon solubility, used to convert salinity-independent
+# saturation to the S = 0 concentration the routine expects.
+from pyrsktools.routines.inairO2calibration import _saturation_solubility
+
+
+def salinity_air_water_masks(salinity: npt.NDArray) -> Tuple[npt.NDArray, npt.NDArray]:
+    """In-air / in-water boolean masks from salinity.
+
+    In air the conductivity is ~0, so TEOS-10 salinity is NaN (undefined) rather than
+    a small number; NaN counts as in-air (S = 0).
+    """
+    S = np.asarray(salinity, dtype=float)
+    air: npt.NDArray = np.isnan(S) | (S < S_AIR)
+    water: npt.NDArray = S > S_WATER
+    return air, water
+
+
+def inair_uncompensated_concentration(
+    saturation: Optional[npt.NDArray],
+    concentration: Optional[npt.NDArray],
+    optode_temperature: npt.NDArray,
+    abs_pressure: npt.NDArray,
+    salinity: Optional[npt.NDArray],
+    patm: float,
+) -> npt.NDArray:
+    """Salinity-uncompensated (S = 0) O2 concentration for a set of in-air points.
+
+    Prefers the saturation channel: saturation is ~salinity-independent (the
+    solubility cancels), so ``(saturation/100) * solubility(Topt, 0)`` is already
+    the S = 0 concentration. Otherwise un-compensates the firmware-compensated
+    concentration channel via :func:`comp2uncomp`, removing the salinity the firmware
+    applied: the measured salinity when a salinity channel exists (NaN -> 0 in air),
+    or ``NO_CTD_PSAL`` (35) when there is no conductivity channel (the firmware's
+    no-CTD assumption).
+    """
+    if saturation is not None:
+        sat = np.asarray(saturation, dtype=float)
+        topt = np.asarray(optode_temperature, dtype=float)
+        out: npt.NDArray = sat / 100.0 * _saturation_solubility(topt, 0.0)
+        return out
+    if concentration is not None:
+        if salinity is not None:
+            S: Any = np.nan_to_num(np.asarray(salinity, dtype=float), nan=0.0)
+        else:
+            S = NO_CTD_PSAL
+        return comp2uncomp(S, optode_temperature, abs_pressure, concentration, patm)
+    raise ValueError("inair calibration requires an O2 saturation or concentration channel.")
+
+
+def comp2uncomp(
+    salinity: npt.NDArray,
+    optode_temperature: npt.NDArray,
+    abs_pressure: npt.NDArray,
+    o2comp: npt.NDArray,
+    patm: float,
+) -> npt.NDArray:
+    """Remove the RBR firmware salinity + pressure compensation from O2 concentration.
+
+    Port of ``O2_comp2uncomp.m``. Returns the uncompensated concentration (S = 0,
+    P = Patm). ``abs_pressure`` is absolute pressure (dbar); ``patm`` is atmospheric
+    pressure (dbar).
+    """
+    S = np.asarray(salinity, dtype=float)
+    topt = np.asarray(optode_temperature, dtype=float)
+    P = np.asarray(abs_pressure, dtype=float)
+    o2 = np.asarray(o2comp, dtype=float)
+
+    Fcp = 1.0 + 3.2e-5 * (P - patm)
+    Ts = np.log((298.15 - topt) / (273.15 + topt))
+    Fcs = np.exp(
+        S * (-6.24097e-3 - 6.93498e-3 * Ts - 6.90358e-3 * Ts**2 - 4.29155e-3 * Ts**3)
+        - 3.1168e-7 * S**2
+    )
+    result: npt.NDArray = o2 / Fcp / Fcs
+    return result
+
+
+def _contiguous_air_runs(air: npt.NDArray) -> List[npt.NDArray]:
+    """Return index arrays for each maximal contiguous True run in ``air``."""
+    runs: List[npt.NDArray] = []
+    idx = np.where(air)[0]
+    if idx.size == 0:
+        return runs
+    splits = np.where(np.diff(idx) > 1)[0] + 1
+    for chunk in np.split(idx, splits):
+        runs.append(chunk)
+    return runs
+
+
+def _decimate_min_gap(idx: npt.NDArray, time_s: npt.NDArray) -> npt.NDArray:
+    """Subsample time-sorted ``idx`` so consecutive kept samples are >= MIN_SAMPLE_GAP_S
+    apart (greedy from the earliest). Drops the near-duplicate readings a faster-than-
+    0.5 Hz logger produces, which would otherwise dominate the in-air gain (RSKTOOLS-475
+    §4.2)."""
+    idx = np.asarray(idx)
+    if idx.size == 0:
+        return idx
+    t = time_s[idx]
+    kept = [0]
+    last = float(t[0])
+    for j in range(1, idx.size):
+        if t[j] - last >= MIN_SAMPLE_GAP_S:
+            kept.append(j)
+            last = float(t[j])
+    result: npt.NDArray = idx[np.asarray(kept, dtype=int)]
+    return result
+
+
+def _select_auto(run: npt.NDArray, time_s: npt.NDArray) -> npt.NDArray:
+    """Drop the first EQUILIBRATION_S of a run, subsample to >= MIN_SAMPLE_GAP_S
+    spacing, then keep the last MAX_AUTO_POINTS (closest to the water entry).
+
+    The equilibration lead-in is mandatory: a run with less than EQUILIBRATION_S of
+    in-air data yields no equilibrated points and is rejected upstream (the caller
+    raises when the selection has fewer than MIN_POINTS). The min-gap subsample drops
+    the near-duplicate readings a fast logger produces (RSKTOOLS-475 §4.2).
+    """
+    t = time_s[run]
+    equilibrated = run[(t - t[0]) >= EQUILIBRATION_S]
+    spaced = _decimate_min_gap(equilibrated, time_s)
+    selected: npt.NDArray = spaced[-MAX_AUTO_POINTS:]
+    return selected
+
+
+def find_inair_windows_auto(
+    air: npt.NDArray, water: npt.NDArray, time_s: npt.NDArray
+) -> List[npt.NDArray]:
+    """Auto-detect a single in-air window: the contiguous in-air run immediately
+    before the first water entry, 60 s lead-in dropped, the up-to-10 points closest
+    to the water entry kept. Falls back to the first valid air run if there is no
+    usable run before a water entry. Raises ``ValueError`` if no window yields
+    >= MIN_POINTS.
+
+    ``air`` and ``water`` are boolean masks (same length as ``time_s``); build them
+    with :func:`salinity_air_water_masks`.
+    """
+    air = np.asarray(air, dtype=bool)
+    water = np.asarray(water, dtype=bool)
+    time_s = np.asarray(time_s, dtype=float)
+
+    water_idx = np.where(water)[0]
+    if water_idx.size:
+        entry = int(water_idx[0])
+        if entry - 1 >= 0 and air[entry - 1]:
+            run_end = entry - 1
+            run_start = run_end
+            while run_start - 1 >= 0 and air[run_start - 1]:
+                run_start -= 1
+            run = np.arange(run_start, run_end + 1)
+            sel = _select_auto(run, time_s)
+            if sel.size >= MIN_POINTS:
+                return [sel]
+            raise ValueError(
+                f"in-air window before first water entry has only {sel.size} points "
+                f"after the {EQUILIBRATION_S:.0f} s equilibration drop; need >= {MIN_POINTS}."
+            )
+
+    # Fallback: first contiguous air run anywhere with enough points.
+    for run in _contiguous_air_runs(air):
+        sel = _select_auto(run, time_s)
+        if sel.size >= MIN_POINTS:
+            return [sel]
+    raise ValueError(
+        "no in-air window with >= "
+        f"{MIN_POINTS} points (S < {S_AIR}) after the equilibration drop was found; "
+        "pass window_start explicitly."
+    )
+
+
+def find_inair_windows_user(
+    time_s: npt.NDArray,
+    window_starts: npt.NDArray,
+    air: Optional[npt.NDArray] = None,
+) -> List[npt.NDArray]:
+    """Take ``MIN_POINTS`` samples starting at each user-supplied window start time.
+
+    The caller is responsible for pointing ``window_starts`` at already-equilibrated
+    in-air periods, so no salinity channel is required to locate the window. When an
+    ``air`` mask is supplied (i.e. a salinity channel exists), the selected points are
+    validated to be in-air (S = 0); a window whose points are not all in-air is
+    rejected. Raises ``ValueError`` if fewer than ``MIN_POINTS`` samples remain after a
+    start time, or (with ``air`` given) the points are not all in-air.
+    """
+    time_s = np.asarray(time_s, dtype=float)
+    air_mask = np.asarray(air, dtype=bool) if air is not None else None
+    out: List[npt.NDArray] = []
+    for ws in np.atleast_1d(np.asarray(window_starts, dtype=float)):
+        start = int(np.searchsorted(time_s, ws))
+        # Take MIN_POINTS samples from the start time, subsampled to >= MIN_SAMPLE_GAP_S
+        # apart so a fast logger's repeated readings don't fill the window (§4.2).
+        spaced = _decimate_min_gap(np.arange(start, time_s.size), time_s)
+        if spaced.size < MIN_POINTS:
+            raise ValueError(
+                f"fewer than {MIN_POINTS} samples >= {MIN_SAMPLE_GAP_S:g} s apart after "
+                f"window_start {ws}; cannot form an in-air window."
+            )
+        run = spaced[:MIN_POINTS]
+        if air_mask is not None and not np.all(air_mask[run]):
+            raise ValueError(
+                f"salinity is not zero for all {MIN_POINTS} points after window_start {ws}; "
+                "not acceptable for an in-air calibration."
+            )
+        out.append(run)
+    return out
+
+
+def fit_gain(per_window_gain: npt.NDArray, per_window_time_s: npt.NDArray) -> Tuple[str, object]:
+    """Decide between a constant gain and a linear gain(t).
+
+    Returns ``("constant", float)`` or
+    ``("linear", (slope, intercept, t_lo, t_hi))``, where ``[t_lo, t_hi]`` is
+    the time span of the fitted windows. :func:`apply_gain` holds the gain
+    constant at its endpoint values outside that span rather than
+    extrapolating the line across the whole record (RSKTOOLS-482).
+
+    A single window -> that window's gain. Two windows -> the line through them
+    (the drift model; the significance / R^2 gates below need >= 3 points to be
+    meaningful, so they are skipped here). With >= 3 windows, fit a line and
+    accept it only if both coefficients are distinguishable from zero by their
+    standard error AND R^2 >= R2_THRESHOLD; otherwise fall back to the mean of
+    the per-window gains. Windows sharing a single timestamp have no slope and
+    fall back to the mean.
+    """
+    g = np.asarray(per_window_gain, dtype=float)
+    t = np.asarray(per_window_time_s, dtype=float)
+    if g.size == 1:
+        return ("constant", float(g[0]))
+    t_lo, t_hi = float(t.min()), float(t.max())
+    if g.size == 2:
+        # Two windows define a line exactly (R^2 == 1, and the slope standard
+        # error is undefined with zero residual degrees of freedom), so accept
+        # the drift line directly rather than averaging (RSKTOOLS-482). If the
+        # two windows share a timestamp there is no slope -> use the mean.
+        if t[1] != t[0]:
+            slope = float((g[1] - g[0]) / (t[1] - t[0]))
+            intercept = float(g[0] - slope * t[0])
+            return ("linear", (slope, intercept, t_lo, t_hi))
+        return ("constant", float(g.mean()))
+    if g.size >= 3:
+        if t_hi == t_lo:
+            # All windows at the same time: no slope, and polyfit(..., cov=True)
+            # raises on the zero residual degrees of freedom. Use the mean.
+            return ("constant", float(g.mean()))
+        coeffs, cov = np.polyfit(t, g, 1, cov=True)
+        slope, intercept = float(coeffs[0]), float(coeffs[1])
+        se = np.sqrt(np.diag(cov))
+        pred = np.polyval(coeffs, t)
+        ss_res = float(np.sum((g - pred) ** 2))
+        ss_tot = float(np.sum((g - g.mean()) ** 2))
+        r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+        significant = (
+            np.isfinite(se[0])
+            and np.isfinite(se[1])
+            and abs(slope) >= se[0]
+            and abs(intercept) >= se[1]
+        )
+        if significant and r2 >= R2_THRESHOLD:
+            return ("linear", (slope, intercept, t_lo, t_hi))
+    return ("constant", float(g.mean()))
+
+
+def apply_gain(model: Tuple[str, object], value: npt.NDArray, time_s: npt.NDArray) -> npt.NDArray:
+    """Apply a gain model per sample to ``value`` over the full series."""
+    value = np.asarray(value, dtype=float)
+    kind, params = model
+    if kind == "constant":
+        out: npt.NDArray = float(params) * value  # type: ignore[arg-type]
+        return out
+    slope, intercept, t_lo, t_hi = cast(Tuple[float, float, float, float], params)
+    time_s = np.asarray(time_s, dtype=float)
+    # Hold the gain constant at its endpoint values outside the fitted window
+    # span so the drift line is never extrapolated across the record.
+    t_clamped = np.clip(time_s, t_lo, t_hi)
+    result: npt.NDArray = (slope * t_clamped + intercept) * value
+    return result
+
+
+# RSKTOOLS-465 helpers — generic enough to live alongside the rest of _utils.
+# Used by both other.py (importbarometer / removebarometer) and calculators.py
+# (deriveseapressure when a barometer is attached).
+# ---------------------------------------------------------------------------
+
+
+def _lookup_parameter(rsk: "RSK", key: str, default: Any = None) -> Any:
+    """Look up a value from rsk.parameterKeys by key name.
+
+    Returns the raw string from ``parameterKeys`` when the key is present,
+    otherwise returns *default* (any type — callers commonly pass a numeric
+    fallback that they then ``float()`` into a measurement).
+    """
+    for pk in rsk.parameterKeys or []:
+        if pk.key == key:
+            return pk.value
+    return default
+
+
+def _read_setting_direct(rsk: "RSK", key: str, default: Any = None) -> Any:
+    """Read a value directly from the SQLite ``setting`` table.
+
+    Used when ``parameterKeys`` is empty (v3.x RSK files that store settings
+    in the ``setting`` table rather than ``parameterKey``).  Returns *default*
+    if the table or key does not exist.
+    """
+    try:
+        db = rsk._reader._db
+        row = db.cursor().execute("SELECT value FROM setting WHERE key = ?", (key,)).fetchone()
+        if row is not None:
+            return row[0]
+    except Exception:
+        pass
+    return default
+
+
+def _read_offset_from_utc_ms(rsk: "RSK", override_hours: Optional[float] = None) -> int:
+    """Return milliseconds to add to stored timestamps to get true UTC ms.
+
+    RBR instruments store timestamps in local time when OFFSET_FROM_UTC != 0.
+    If OFFSET_FROM_UTC = -4 (instrument set to EDT = UTC-4), stored timestamps
+    are 4 hours behind UTC, so the correction is +4h = +14400000 ms.
+
+    Args:
+        rsk: RSK instance to read OFFSET_FROM_UTC from.
+        override_hours: Use this value instead of auto-detecting.  Follows
+            the OFFSET_FROM_UTC sign convention (negative = west of UTC).
+
+    Returns:
+        Milliseconds to add to stored timestamps to get true UTC ms.
+    """
+    if override_hours is not None:
+        raw = float(override_hours)
+    else:
+        # Try parameterKeys first, then fall back to the setting table.
+        raw_str = _lookup_parameter(rsk, "OFFSET_FROM_UTC")
+        if raw_str is None:
+            raw_str = _read_setting_direct(rsk, "OFFSET_FROM_UTC")
+        if raw_str is None:
+            return 0
+        raw = float(raw_str)
+    # UTC = local - OFFSET_FROM_UTC  →  correction_ms = -OFFSET_FROM_UTC * 3600000
+    return int(-raw * 3_600_000)
+
+
+def _schedule_has_pressure(data_array: np.ndarray) -> bool:
+    """Return True if *data_array* carries actual pressure samples.
+
+    pyRSKtools' structured-array layout exposes every channel column on every
+    schedule's dataArray; columns that the schedule's channelGroup does not
+    populate are all NaN. We treat such schedules as not carrying pressure so
+    that the barometer is only applied to schedules that actually measure it.
+    """
+    from ..channels import Pressure
+
+    if Pressure.longName not in (data_array.dtype.names or ()):
+        return False
+    return bool(np.isfinite(data_array[Pressure.longName]).any())

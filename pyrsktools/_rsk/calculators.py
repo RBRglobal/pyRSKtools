@@ -14,6 +14,11 @@ from pyrsktools.datatypes import *
 from pyrsktools.channels import *
 from pyrsktools import utils
 from pyrsktools.readers import RSKFullReader
+from pyrsktools._rsk._utils import (
+    _lookup_parameter,
+    _read_offset_from_utc_ms,
+    _schedule_has_pressure,
+)
 
 if TYPE_CHECKING:
     from pyrsktools import RSK
@@ -144,7 +149,7 @@ def derivesalinity(
 
         self.appendchannel(Salinity, salinity, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Practical Salinity for schedule{scheduleId} derived using {seawaterLibrary} library"
+            f"Practical Salinity derived using {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}"
         )
 
     # assign nan to schedules not calculated for
@@ -160,7 +165,9 @@ def deriveseapressure(
 
     Args:
         patm: atmospheric pressure for calculating sea pressure.
-            None (default) auto-detects from instrument parameters, or uses 10.1325 dbar.
+            None (default) applies the imported barometer's per-sample pressure when one
+            is attached (see :meth:`.RSK.importbarometer`); otherwise auto-detects from
+            instrument parameters, or uses 10.1325 dbar.
             A single float is applied to all schedules. A 1-D collection of floats provides
             variable patm for a single schedule (length must match that schedule's data length;
             error if multiple schedules selected). A list of collections provides one patm vector
@@ -198,8 +205,55 @@ def deriveseapressure(
     else:
         data_list = [self.data]
 
-    # Resolve patm into a per-schedule list
-    patm_per_schedule = _resolve_patm(self, patm, schedule_list, data_list)
+    used_barometer = False
+    if patm is None and self.barometer is not None and len(self.barometerData) > 0:
+        # Build per-schedule patm vectors from self.barometerData by joining on
+        # the same key used when the barometer was imported:
+        #   key = data['timestamp'].astype('int64') + marine_offset_ms
+        # datetime64[ms].astype('int64') is already in milliseconds — no
+        # truncation needed.  _read_offset_from_utc_ms applies the correct sign
+        # (OFFSET_FROM_UTC = -4 → correction = +14 400 000 ms).
+        used_barometer = True
+        marine_offset_ms = _read_offset_from_utc_ms(self)
+        bdata_by_ts = {bd.timestamp: bd.pressure for bd in self.barometerData}
+        # The constant-atmosphere patm each schedule would use with no barometer
+        # (instrument ATMOSPHERE parameter, else 10.1325 dbar). Used as the
+        # fallback for pressure-bearing schedules the barometer does not cover.
+        default_patm_per_schedule = _resolve_patm(self, None, schedule_list, data_list)
+        patm_per_schedule: List[Union[float, npt.NDArray]] = []
+        for i, data in enumerate(data_list):
+            native_ms = data["timestamp"].astype("int64")
+            key_arr = native_ms + marine_offset_ms
+            patm_vec = np.array(
+                [bdata_by_ts.get(int(k), np.nan) for k in key_arr.tolist()],
+                dtype="float64",
+            )
+            # barometerData only carries rows for the schedule importbarometer
+            # corrected (the first pressure-bearing one), so every join misses for
+            # any *other* pressure-bearing schedule and its patm_vec comes back
+            # all-NaN. Leaving it NaN would wipe out that schedule's sea pressure
+            # entirely; instead fall back to the constant default patm for the
+            # missed samples, so the schedule is "left uncorrected" (as
+            # importbarometer warns) rather than destroyed (RSKTOOLS-482 review).
+            # Schedules that genuinely carry no pressure keep NaN patm (their sea
+            # pressure is NaN regardless), so the fallback is gated on
+            # _schedule_has_pressure.
+            nan_mask = np.isnan(patm_vec)
+            if nan_mask.any() and _schedule_has_pressure(data):
+                patm_vec = patm_vec.copy()
+                patm_vec[nan_mask] = default_patm_per_schedule[i]
+            patm_per_schedule.append(patm_vec)
+    else:
+        if patm is None and self.barometer is not None:
+            # A barometer is attached but barometerData is empty (e.g. a partial
+            # or hand-edited file): fall back to the constant-atmosphere path
+            # rather than emitting all-NaN sea pressure.
+            self.printwarning(
+                "A barometer is attached but barometerData is empty; deriving sea "
+                "pressure with constant atmospheric pressure instead."
+            )
+        # Resolve patm into a per-schedule list (original path)
+        patm_per_schedule = _resolve_patm(self, patm, schedule_list, data_list)
 
     # Compute for each schedule
     for data, scheduleId, schedule_patm in zip(data_list, schedule_list, patm_per_schedule):
@@ -213,13 +267,17 @@ def deriveseapressure(
 
         self.appendchannel(SeaPressure, seapressure, 0, 1, scheduleId=scheduleId)
 
-        if hasattr(schedule_patm, "__len__"):
+        if used_barometer:
+            schedule_label = self.schedules[scheduleId - 1].label if self.scheduleNumber > 1 else ""
+            schedule_tag = f" for schedule {schedule_label}" if schedule_label else ""
+            self.appendlog(f"Sea pressure{schedule_tag} derived using imported barometer")
+        elif hasattr(schedule_patm, "__len__"):
             self.appendlog(
-                f"Sea pressure for schedule{scheduleId} calculated using variable atmospheric pressure values."
+                f"Sea pressure calculated using variable atmospheric pressure values{self._schedule_qualifier(scheduleId)}."
             )
         else:
             self.appendlog(
-                f"Sea pressure for schedule{scheduleId} calculated using an atmospheric pressure of {schedule_patm} dbar."
+                f"Sea pressure calculated using an atmospheric pressure of {schedule_patm} dbar{self._schedule_qualifier(scheduleId)}."
             )
 
     # assign nan to schedules not calculated for
@@ -282,7 +340,7 @@ def derivedepth(
 
         self.appendchannel(Depth, depth, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Depth calculated for schedule{scheduleId} using the {seawaterLibrary} library and a latitude of {latitude} degrees"
+            f"Depth calculated using the {seawaterLibrary} library and a latitude of {latitude} degrees{self._schedule_qualifier(scheduleId)}"
         )
 
     # assign nan to schedules not calculated for
@@ -339,7 +397,7 @@ def derivevelocity(
 
         self.appendchannel(Velocity, velocity, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Profiling velocity calculated for schedule{scheduleId} from depth, filtered with a windowLength of {windowLength} samples."
+            f"Profiling velocity calculated from depth, filtered with a windowLength of {windowLength} samples{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -397,7 +455,7 @@ def deriveC25(
 
         self.appendchannel(SpecificConductivity, specificConductivity, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Specific conductivity at 25 degrees Celsius derived for schedule{scheduleId} using a temperature sensitivity coefficient of {alpha} deg C⁻¹."
+            f"Specific conductivity at 25 degrees Celsius derived using a temperature sensitivity coefficient of {alpha} deg C⁻¹{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -526,7 +584,7 @@ def deriveBPR(self: RSK, schedules: Union[str, Collection[str]] = "all") -> None
             self.appendnanchannel(derivedTChannel, schedule_list)
 
             self.appendlog(
-                f"BPR temperature and pressure derived for schedule{scheduleId} from period data."
+                f"BPR temperature and pressure derived from period data{self._schedule_qualifier(scheduleId)}."
             )
 
 
@@ -598,7 +656,7 @@ def _deriveconcentration(
         )
         self.appendchannel(channel, concentration, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"O2 concentration in units of {unit} derived for schedule{scheduleId} from measured O2 saturation."
+            f"O2 concentration in units of {unit} derived from measured O2 saturation{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -670,7 +728,7 @@ def _derivesaturation(
 
         self.appendchannel(DissolvedO2Saturation, saturation, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"O2 saturation in units of {DissolvedO2Saturation.units} derived for schedule{scheduleId} from measured O2 concentration."
+            f"O2 saturation in units of {DissolvedO2Saturation.units} derived from measured O2 concentration{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -805,7 +863,7 @@ def derivebuoyancy(
         self.appendchannel(BuoyancyFrequencySquared, buoyancy, 0, 1, scheduleId=scheduleId)
         self.appendchannel(Stability, stability, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Buoyancy frequency squared and stability for schedule{scheduleId} derived using the {seawaterLibrary} library."
+            f"Buoyancy frequency squared and stability derived using the {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}."
         )
     # assign nan to schedules not calculated for
     self.appendnanchannel(BuoyancyFrequencySquared, schedule_list)
@@ -977,7 +1035,7 @@ def derivesigma(
 
         self.appendchannel(DensityAnomaly, densityAnomaly, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Potential density anomal for schedule{scheduleId} derived using the {seawaterLibrary} library."
+            f"Potential density anomal derived using the {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -1059,7 +1117,7 @@ def deriveSA(
 
         self.appendchannel(AbsoluteSalinity, absoluteSalinity, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Absolute salinity for schedule{scheduleId} derived using the {seawaterLibrary} library."
+            f"Absolute salinity derived using the {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -1101,6 +1159,7 @@ def derivetheta(
     Sea pressure, if absent, is auto-derived via :meth:`.RSK.deriveseapressure` with the default atmospheric pressure and
     a ``UserWarning`` is emitted; if it exists but is entirely NaN, a ``ValueError`` is raised instead. On v3.x files,
     where derived columns are pre-created as all-NaN, derive in order: deriveseapressure -> derivesalinity -> derivetheta.
+
     .. note::
 
         The latitude/longitude input must be either a single value or a list with the same length of corresponding :obj:`.RSK.dataArrays`.
@@ -1158,7 +1217,7 @@ def derivetheta(
 
         self.appendchannel(PotentialTemperature, potentialTemperature, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Potential temperature for schedule{scheduleId} derived using the {seawaterLibrary} library."
+            f"Potential temperature derived using the {seawaterLibrary} library{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -1367,7 +1426,7 @@ def derivesoundspeed(
 
         self.appendchannel(SpeedOfSound, speedOfSound, 0, 1, scheduleId=scheduleId)
         self.appendlog(
-            f"Speed of sound for schedule{scheduleId} derived using the {soundSpeedAlgorithm} algorithm."
+            f"Speed of sound derived using the {soundSpeedAlgorithm} algorithm{self._schedule_qualifier(scheduleId)}."
         )
 
     # assign nan to schedules not calculated for
@@ -1509,7 +1568,7 @@ def deriveA0A(self: RSK, schedules: Union[str, Collection[str]] = "all") -> None
                 self.appendnanchannel(PressureDrift, schedule_list)
 
             self.appendlog(
-                f"BPR pressure(s) for schedule{scheduleId} corrected for drift using barometer readings."
+                f"BPR pressure(s) corrected for drift using barometer readings{self._schedule_qualifier(scheduleId)}."
             )
 
 
