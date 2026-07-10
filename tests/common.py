@@ -30,6 +30,11 @@ _RSK_FILES_EXCLUDE: FrozenSet[str] = frozenset(
         # RSKTOOLS-475 in-air ODO fixture (used by the in-air calibration tests
         # via an explicit path; not a generic open/read sweep input).
         "EcoCTD_066098_20211030_0101.rsk",
+        # RSKTOOLS-476/477 no-deployment fixture (used by the epoch-fallback tests
+        # via an explicit path). A third-party Mensor barometer export: NULL
+        # instrument.partNumber and integer-typed data columns, so the generic
+        # sweep's RBR-file assumptions (partNumber present, float64 data) fail.
+        "EPd_baro_3.2.0_no_deployment.rsk",
         # RSKTOOLS-465 barometer fixtures (used by test_rsk_barometer via explicit
         # paths). Excluded from the generic open/read sweep — they are barometer
         # sources/marine pairs, and baro_sl3_corrected is schema 2.19.0 which has
