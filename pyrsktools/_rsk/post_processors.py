@@ -178,7 +178,9 @@ def alignchannel(
             "default", which selects the schedule with the most non-NaN conductivity data, then
             temperature, and falls back to schedule 1 if neither channel is present.
 
-    Shifts a channel in time by an integer number of samples or seconds in time, specified by the argument lag.
+    Shifts a channel in time by the amount specified by the argument lag, interpreted in the units given by lagunits.
+    When lagunits is "samples" the lag must be an integer number of samples; when lagunits is "seconds" the lag may be
+    fractional (e.g. -0.045 seconds).
     A negative lag shifts the channel backwards in time (earlier), while a positive lag shifts the channel forward in time (later).
     Shifting a channel is most commonly used to align conductivity to temperature to minimise salinity spiking.
     It could also be used to adjust for the time delay caused by sensors with relatively slow adjustment times (e.g., dissolved oxygen sensors).
@@ -323,8 +325,17 @@ def alignchannel(
 
     self.dataArrays[scheduleId - 1] = data
 
+    # Collapse a lag that is identical across all casts to a single value (the
+    # common case of a scalar lag broadcast over many casts); otherwise list the
+    # per-cast lags. Either way, name the lag units so the log is unambiguous.
+    uniqueLags = np.unique(lags)
+    if uniqueLags.size == 1:
+        lagDescription = f"a lag of {uniqueLags[0]} {lagunits}"
+    else:
+        lagDescription = f"lags of {', '.join(map(str, lags))} {lagunits}"
+
     self.appendlog(
-        f"Channel {channel} aligned using lag(s) {','.join(map(str, lags))} and shiftfill {shiftfill}{self._schedule_qualifier(scheduleId, 'in')}"
+        f"Channel {channel} aligned using {lagDescription} and shiftfill {shiftfill}{self._schedule_qualifier(scheduleId, 'in')}"
     )
     self.sortdataid()
 

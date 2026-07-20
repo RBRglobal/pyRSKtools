@@ -277,7 +277,8 @@ def addchannel(
         )
 
     self.appendchannel(channelInstance, data, isMeasured, isDerived, scheduleId)
-    self.appendlog(f"{channel} ({units}) added to data table by RSK.addchannel().")
+    unitsSuffix = f" ({units})" if units else ""
+    self.appendlog(f"{channel}{unitsSuffix} added to data table by RSK.addchannel().")
     self.appendnanchannel(channelInstance, schedule_list)
 
 
@@ -385,6 +386,39 @@ def printchannels(self: RSK) -> None:
     channelNames, channelUnits = self.getchannelnamesandunits([])
     for i in range(len(channelNames)):
         print(f"                 {i:<{10}}{channelNames[i]:<{32}}{channelUnits[i]}")
+
+
+def printlog(self: RSK) -> None:
+    """Display the processing log of the current RSK instance, one entry per line in chronological order.
+
+    Each line shows the time the entry was recorded followed by the entry text, separated
+    by a vertical bar. The log is populated automatically by most RSK methods (see
+    :meth:`.RSK.appendlog`) so that users can keep track of what has happened to the file
+    or the data. When the log is empty, a short notice is printed instead.
+
+    Example:
+
+    >>> rsk.printlog()
+
+    Example output::
+
+        Log:             timestamp                 entry
+                         _______________________   ________________________________________
+                         2026-07-20 17:26:17.372 | example.rsk opened using pyRSKtools v1.3.0.
+                         2026-07-20 17:26:18.981 | Sea pressure calculated using an atmospheric pressure of 10.1325 dbar.
+
+    Note that the file name in the "opened" entry appears exactly as it was passed to
+    :class:`.RSK`, so it may include a directory path.
+    """
+    if not self.logs:
+        print("No log entries.")
+        return
+
+    print(f"{'Log:':<17}timestamp{' '*17}entry")
+    print(f"{'':<17}{'_'*23:<{26}}{'_'*40}")
+    for timestamp in np.sort(np.asarray(list(self.logs))):
+        formatted = str(timestamp).replace("T", " ")
+        print(f"{'':<17}{formatted} | {self.logs[timestamp]}")
 
 
 def getregionsbytypes(
