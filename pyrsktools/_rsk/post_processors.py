@@ -186,7 +186,15 @@ def alignchannel(
     The shiftfill parameter describes what values will replace the shifted values. The default treatment is zeroorderhold,
     in which the first (or last) value is used to fill in the unknown data if the lag is positive (or negative). When shiftfill
     is nan, missing values are filled with NaNs. When shiftfill is mirror the edge values are mirrored to fill in the missing values.
-    When shiftfill is union, all channels are truncated by lag samples. The diagram below illustrates the shiftfill options:
+    When shiftfill is union, the mismatched samples are removed: a positive lag drops the first ``lag`` samples of each cast
+    and a negative lag drops the last ``lag`` samples, truncating every channel and the timestamps. For a single-direction
+    selection (``direction="down"`` or ``"up"``) each cast loses exactly ``lag`` samples, matching mRSKtools RSKalignchannel.m.
+    Under the default ``direction="both"`` the total number of samples removed is still exactly ``lag`` times the number of
+    aligned casts, but consecutive casts share one turnaround row in the flat data array, so each junction also loses that shared
+    boundary sample and a per-cast count can read ``lag + 1`` there. Note that the cast/profile region boundaries are not adjusted
+    by a union alignment (this matches mRSKtools), so afterwards a region's stored timestamps may extend slightly beyond the
+    samples that remain in :obj:`RSK.data`.
+    The diagram below illustrates the shiftfill options:
 
     .. image:: /img/RSKalignchannel.png
         :scale: 50%
@@ -250,6 +258,10 @@ def alignchannel(
 
     lags = _checkLag(lag, castNumber, lagunits)
 
+    # For shiftfill="union" we accumulate the flat, schedule-wide row indices to
+    # remove and delete them once, after the loop (see the union branch below).
+    unionDropRows: List[npt.NDArray] = []
+
     for i, indices in enumerate(profileIndices):
         channelData = data[channel][indices]
 
@@ -308,18 +320,42 @@ def alignchannel(
             shiftChan = channelData
             channelShifted = utils.shiftarray(shiftChan, sampleLag, shiftfill)
 
-        if shiftfill == "union":
-            prevIndices = indices
+        if shiftfill == "union" and sampleLag != 0:
+            # Union truncates every channel + the timestamps by
+            # |lag| samples per cast, mirroring mRSKtools RSKalignchannel.m
+            # (lines ~172-189): a positive lag drops the FIRST |lag| rows of the
+            # cast, a negative lag drops the LAST |lag|. We must NOT delete rows
+            # here: removing them mid-loop reindexes the flat, schedule-wide
+            # array and invalidates the indices precomputed for the remaining
+            # casts. Instead, write the shifted channel at the surviving
+            # (original) indices and remember which rows to drop; a single
+            # np.delete after the loop removes them all at once.
+            idx = np.asarray(indices)
+            trim = abs(sampleLag)
             if lags[i] > 0:
-                indices = indices[sampleLag - 1 : -1]
-                np.delete(data, np.setdiff1d(prevIndices, indices, assume_unique=True))
-            elif lags[i] < 0:
-                indices = indices[0 : len(indices) + sampleLag]
-                np.delete(data, np.setdiff1d(prevIndices, indices, assume_unique=True))
+                keptIndices = idx[trim:]
+                unionDropRows.append(idx[:trim])
+                # In the "samples" path shiftarray already returned the trimmed
+                # channel; in the "seconds" path channelShifted is full length.
+                keptChan = channelShifted if lagunits == "samples" else channelShifted[trim:]
+            else:  # lags[i] < 0
+                keep = idx.size - trim
+                keptIndices = idx[:keep]
+                unionDropRows.append(idx[keep:])
+                keptChan = channelShifted if lagunits == "samples" else channelShifted[:keep]
+            # skip the last point which is the start of the following cast
+            data[channel][keptIndices[:-1]] = keptChan[:-1]
+        else:
+            data[channel][indices[:-1]] = channelShifted[
+                :-1
+            ]  # skip the last point which is the start of the following cast
 
-        data[channel][indices[:-1]] = channelShifted[
-            :-1
-        ]  # skip the last point which is the start of the following cast
+    # Union: now that every cast has been written at its original indices, drop
+    # the accumulated mismatched rows in a single pass. np.delete returns a new
+    # (shorter) array — the original bug discarded this return value, so union
+    # never actually truncated anything.
+    if shiftfill == "union" and unionDropRows:
+        data = np.delete(data, np.unique(np.concatenate(unionDropRows)))
 
     self.dataArrays[scheduleId - 1] = data
 
