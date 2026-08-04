@@ -74,6 +74,10 @@ V320_SINGLE_RSK: Path = _V300_DIR / "ful_cont_3.2.0_CPtest.rsk"
 MATLAB_RSK: Path = _RSK_DIR / "ful_cont_2.18.2_profiling.rsk"
 MATLAB_DATA_DIR: Path = _RSK_DIR / "mRSKtools_data"
 
+# Profiling file whose last profile is a lone odd cast (one direction only),
+# leaving a None RegionCast slot. Used to guard the showcast lone-cast crash.
+ODDCAST_RSK: Path = _RSK_DIR / "ful_cont_2.18.2_upcastFirst_oddCast_profiling.rsk"
+
 MATLAB_RSK_MOOR: Path = _RSK_DIR / "ful_cont_2.18.2_moor.rsk"
 MATLAB_DATA_DIR_MOOR: Path = _RSK_DIR / "mRSKtools_data"
 

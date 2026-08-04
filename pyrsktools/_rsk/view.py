@@ -201,25 +201,38 @@ def _addCastPatches(
         cmax = 1.01 * np.max(data[channelNames[i]])
         cmin = 1.01 * np.min(data[channelNames[i]])
         for firstcast, secondcast, _ in profileRegions:
-            if firstcast.isdowncast():
-                downcast = firstcast
-                upcast = secondcast
-            else:
-                downcast = secondcast
-                upcast = firstcast
+            # A profile whose last cast is a lone odd cast (one direction only)
+            # leaves a None RegionCast slot, so we cannot assume both casts are
+            # present. Classify each surviving cast by its own direction and
+            # shade only the casts that exist (mirrors mRSKtools RSKplotdata,
+            # which builds downcast/upcast patches independently).
+            downcast: Optional[RegionCast] = None
+            upcast: Optional[RegionCast] = None
+            for cast in (firstcast, secondcast):
+                if cast is None:
+                    continue
+                if cast.isdowncast():
+                    downcast = cast
+                else:
+                    upcast = cast
 
-            start, end = mdates.date2num(downcast.tstamp1), mdates.date2num(downcast.tstamp2)
-            axes[i].add_patch(
-                mpatches.Rectangle(
-                    (start, cmin), end - start, cmax, alpha=0.2, fc="white", ec="black"
-                ),
-            )
-            start, end = mdates.date2num(upcast.tstamp1), mdates.date2num(upcast.tstamp2)
-            axes[i].add_patch(
-                mpatches.Rectangle(
-                    (start, cmin), end - start, cmax, alpha=0.2, fc="gray", ec="black"
-                ),
-            )
+            if downcast is not None:
+                start, end = (
+                    mdates.date2num(downcast.tstamp1),
+                    mdates.date2num(downcast.tstamp2),
+                )
+                axes[i].add_patch(
+                    mpatches.Rectangle(
+                        (start, cmin), end - start, cmax, alpha=0.2, fc="white", ec="black"
+                    ),
+                )
+            if upcast is not None:
+                start, end = mdates.date2num(upcast.tstamp1), mdates.date2num(upcast.tstamp2)
+                axes[i].add_patch(
+                    mpatches.Rectangle(
+                        (start, cmin), end - start, cmax, alpha=0.2, fc="gray", ec="black"
+                    ),
+                )
 
 
 def plotdata(
