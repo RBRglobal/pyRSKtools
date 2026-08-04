@@ -120,6 +120,35 @@ class TestPostProcessors(unittest.TestCase):
                     lags = rsk.calculateCTlag(direction="both")
                     rsk.alignchannel(channel=Conductivity.longName, lag=lags)
 
+    def test_alignchannel_log(self):
+        # A scalar lag broadcast across many casts must collapse to
+        # the single value with units, not repeat once per cast.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.alignchannel(channel=Temperature.longName, lag=2)
+            log = rsk.logs[max(rsk.logs)]
+            self.assertIn("a lag of 2 samples", log)
+            self.assertNotIn("2,2", log)
+
+        # Genuinely differing lags are listed per cast, still naming the units.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.alignchannel(
+                channel=DissolvedO2Saturation.longName,
+                lag=[2, 1, -1, 0],
+                direction="down",
+                profiles=range(4),
+            )
+            log = rsk.logs[max(rsk.logs)]
+            self.assertIn("lags of 2, 1, -1, 0 samples", log)
+
+        # A fractional seconds lag is reported with the seconds unit.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.alignchannel(channel=Temperature.longName, lag=-0.045, lagunits="seconds")
+            log = rsk.logs[max(rsk.logs)]
+            self.assertIn("a lag of -0.045 seconds", log)
+
     def test_correcthold(self):
         mRSK = readMatlabProfileDataWithNaN("RSKcorrecthold_nan_corrected.json")
         with RSK(MATLAB_RSK.as_posix()) as rsk:

@@ -6,6 +6,7 @@ Tests for pyRSKtools RSK calculators methods.
 import unittest
 import json
 import numpy as np
+import gsw
 
 # Module imports
 from pyrsktools import RSK, utils
@@ -818,6 +819,98 @@ class TestCalculators(unittest.TestCase):
                     self.assertTrue(
                         np.allclose(given[mask], rsk.data[channelName][mask], atol=1e-03)
                     )
+
+    def test_deriveSA_latitude_zero(self):
+        # latitude=0 (the equator) is a valid coordinate. It must
+        # take the coordinate path (gsw.SA_from_SP) rather than silently falling
+        # back to the reference-salinity approximation (gsw.SR_from_SP).
+        channelName = AbsoluteSalinity.longName
+
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.derivesalinity()
+            rsk.deriveseapressure()
+
+            salinity = rsk.data[Salinity.longName].copy()
+            seaPressure = rsk.data[SeaPressure.longName].copy()
+
+            rsk.deriveSA(latitude=0, longitude=-30)
+            result = rsk.data[channelName]
+
+            expected = gsw.SA_from_SP(salinity, seaPressure, -30, 0)
+            fallback = gsw.SR_from_SP(salinity)
+
+            mask = ~(np.isnan(expected) | np.isnan(result) | np.ma.getmask(result))
+            self.assertGreater(np.count_nonzero(mask), 10000)
+            # Must match the coordinate path exactly ...
+            self.assertTrue(np.allclose(result[mask], expected[mask], atol=1e-09))
+            # ... and must NOT match the reference-salinity fallback.
+            self.assertFalse(np.allclose(result[mask], fallback[mask], atol=1e-06))
+
+    def test_derivesigma_latitude_zero(self):
+        # derivesigma shares _deriveSA, so latitude=0 must likewise
+        # use the coordinate path and not the reference-salinity fallback.
+        channelName = DensityAnomaly.longName
+
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.derivesalinity()
+            rsk.deriveseapressure()
+
+            salinity = rsk.data[Salinity.longName].copy()
+            seaPressure = rsk.data[SeaPressure.longName].copy()
+            temperature = rsk.data[Temperature.longName].copy()
+
+            rsk.derivesigma(latitude=0, longitude=-30)
+            result = rsk.data[channelName]
+
+            # Coordinate path expectation
+            SA = gsw.SA_from_SP(salinity, seaPressure, -30, 0)
+            CT = gsw.CT_from_t(SA, temperature, seaPressure)
+            expected = gsw.sigma0(SA, CT)
+
+            # Reference-salinity fallback
+            SR = gsw.SR_from_SP(salinity)
+            CTf = gsw.CT_from_t(SR, temperature, seaPressure)
+            fallback = gsw.sigma0(SR, CTf)
+
+            mask = ~(np.isnan(expected) | np.isnan(result) | np.ma.getmask(result))
+            self.assertGreater(np.count_nonzero(mask), 10000)
+            self.assertTrue(np.allclose(result[mask], expected[mask], atol=1e-06))
+            self.assertFalse(np.allclose(result[mask], fallback[mask], atol=1e-06))
+
+    def test_derivetheta_latitude_zero(self):
+        # derivetheta shares _deriveSA, so latitude=0 must likewise
+        # use the coordinate path and not the reference-salinity fallback.
+        channelName = PotentialTemperature.longName
+
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.derivesalinity()
+            rsk.deriveseapressure()
+
+            salinity = rsk.data[Salinity.longName].copy()
+            seaPressure = rsk.data[SeaPressure.longName].copy()
+            temperature = rsk.data[Temperature.longName].copy()
+
+            rsk.derivetheta(latitude=0, longitude=-30)
+            result = rsk.data[channelName]
+
+            # Coordinate path expectation
+            SA = gsw.SA_from_SP(salinity, seaPressure, -30, 0)
+            expected = gsw.pt0_from_t(SA, temperature, seaPressure)
+
+            # Reference-salinity fallback
+            SR = gsw.SR_from_SP(salinity)
+            fallback = gsw.pt0_from_t(SR, temperature, seaPressure)
+
+            mask = ~(np.isnan(expected) | np.isnan(result) | np.ma.getmask(result))
+            self.assertGreater(np.count_nonzero(mask), 10000)
+            # Theta depends only weakly on the SA-vs-SR salinity difference
+            # (separation ~2e-6 degC on this fixture), so compare with rtol=0 and
+            # an atol below that separation to make the discrimination meaningful.
+            self.assertTrue(np.allclose(result[mask], expected[mask], rtol=0, atol=1e-09))
+            self.assertFalse(np.allclose(result[mask], fallback[mask], rtol=0, atol=1e-07))
 
     def test_derivesoundspeed(self):
         channel = SpeedOfSound

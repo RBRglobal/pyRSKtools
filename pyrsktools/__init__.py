@@ -98,6 +98,7 @@ class RSK:
         removecasts,
         appendlog,
         printchannels,
+        printlog,
         getregionsbytypes,
         importbarometer,
         removebarometer,

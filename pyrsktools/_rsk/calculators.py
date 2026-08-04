@@ -876,9 +876,9 @@ def _deriveSA(
     latitude: Optional[Union[float, Collection[float]]] = None,
     longitude: Optional[Union[float, Collection[float]]] = None,
 ) -> npt.NDArray:
-    # Assume _checkLatLong() has been caled before this,
+    # Assume _checkLatLong() has been called before this,
     # that method ensures that if we have latitude we also have longitude
-    hasCoord = True if hasattr(latitude, "__len__") or latitude else False
+    hasCoord = latitude is not None
 
     if hasCoord:
         return gsw.SA_from_SP(salinity, seaPressure, longitude, latitude)  # type: ignore
