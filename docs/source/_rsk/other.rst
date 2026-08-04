@@ -32,6 +32,11 @@ printchannels
 
 .. automethod:: pyrsktools.RSK.printchannels
 
+printlog
+=============
+
+.. automethod:: pyrsktools.RSK.printlog
+
 getregionsbytypes
 =================
 
