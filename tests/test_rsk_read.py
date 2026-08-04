@@ -478,6 +478,106 @@ class TestRead(unittest.TestCase):
                         regionsN,
                     )
 
+    def test_getprofilesindices_oddcast_direction_error(self):
+        # Selecting ONLY the lone (odd trailing) cast with the cast direction
+        # it does NOT have used to dereference a None cast partner and crash
+        # with:
+        #     AttributeError: 'NoneType' object has no attribute 'isdowncast'
+        # It must instead raise a clear ValueError telling the user what to
+        # change, while the direction the lone cast DOES have keeps working.
+        from pathlib import Path
+
+        oddcast = (
+            Path(__file__).parent.resolve()
+            / "rsks"
+            / "rsktools"
+            / "ful_cont_2.18.2_upcastFirst_oddCast_profiling.rsk"
+        )
+        with RSK(oddcast.as_posix()) as rsk:
+            rsk.readdata()
+
+            profileRegions = rsk.getprofilesorerror()
+            lastProfile = len(profileRegions) - 1
+            # The last profile is the odd trailing cast: exactly one of its
+            # (downcast, upcast) slots is present, the other is None.
+            downRegion, upRegion, _ = profileRegions[-1]
+            self.assertTrue((downRegion is None) != (upRegion is None))
+            present = "up" if downRegion is None else "down"
+            missing = "down" if downRegion is None else "up"
+
+            # The missing direction must now raise a clear ValueError (not
+            # AttributeError), and the message must name the requested direction
+            # and point at the "both" alternative.
+            with self.assertRaises(ValueError) as cm:
+                rsk.getprofilesindices(profiles=[lastProfile], direction=missing)
+            msg = str(cm.exception)
+            self.assertIn(missing, msg)
+            self.assertIn("both", msg)
+
+            # Mirror case: the direction the lone cast DOES have keeps returning
+            # a single cast's indices.
+            idx = rsk.getprofilesindices(profiles=[lastProfile], direction=present)
+            self.assertEqual(len(idx), 1)
+            self.assertGreater(len(idx[0]), 0)
+
+            # "both" always includes the lone cast (regression guard).
+            both = rsk.getprofilesindices(profiles=[lastProfile], direction="both")
+            self.assertEqual(len(both), 1)
+            self.assertGreater(len(both[0]), 0)
+
+            # Bulk selections (e.g. all profiles) must be untouched: the lone
+            # cast is silently skipped for the missing direction, and the valid
+            # profiles still come back.
+            allMissing = rsk.getprofilesindices(direction=missing)
+            allPresent = rsk.getprofilesindices(direction=present)
+            self.assertEqual(len(allMissing), lastProfile)  # lone cast skipped
+            self.assertEqual(len(allPresent), lastProfile + 1)  # lone cast kept
+
+    def test_getprofilesindicessortedbycast_oddcast_both_degrades(self):
+        # The composite direction="both" path of getprofilesindicessortedbycast
+        # re-queries "up" and "down" separately. For a selection that reduced
+        # to the lone (odd trailing) cast, the sub-query for the missing
+        # direction raises the missing-direction ValueError, which used to
+        # propagate with the circular advice "...or use
+        # direction='both'" even though the caller already asked for "both".
+        # getprofilesindices(profiles=[N], "both") handles the lone cast fine;
+        # sortedbycast must too, and alignchannel(direction="both") (which goes
+        # through sortedbycast) must complete instead of crashing.
+        from pathlib import Path
+
+        oddcast = (
+            Path(__file__).parent.resolve()
+            / "rsks"
+            / "rsktools"
+            / "ful_cont_2.18.2_upcastFirst_oddCast_profiling.rsk"
+        )
+        with RSK(oddcast.as_posix()) as rsk:
+            rsk.readdata()
+
+            profileRegions = rsk.getprofilesorerror()
+            lastProfile = len(profileRegions) - 1
+
+            # getprofilesindices already returns the lone cast for "both".
+            direct = rsk.getprofilesindices(profiles=[lastProfile], direction="both")
+            self.assertEqual(len(direct), 1)
+
+            # sortedbycast must degrade gracefully and return that same lone
+            # cast rather than propagating the missing-direction ValueError.
+            sorted_both = rsk.getprofilesindicessortedbycast(
+                profiles=[lastProfile], direction="both"
+            )
+            self.assertEqual(len(sorted_both), 1)
+            self.assertEqual(sorted_both[0], direct[0])
+
+            # alignchannel(direction="both") on the lone cast (its real-world
+            # trigger) must now complete without raising.
+            rsk.alignchannel(
+                channel=rsk.channelNames[1],
+                lag=1,
+                profiles=[lastProfile],
+                direction="both",
+            )
+
     def test_readprocesseddata(self):
         # ----- Golden RSK tests -----
         # Only first 8 channels are contained in burstData

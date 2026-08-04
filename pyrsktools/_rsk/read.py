@@ -642,10 +642,19 @@ def _getprofilesindices_from_data(
     # regions instead of the profile region to make sure we double count.
     # Below I just encode the direction into an int so it might be
     # quicker to compare later.
+    # The cast order (which direction comes first) is consistent across a file,
+    # so we read it off the first selected profile. A lone (odd trailing) cast
+    # leaves one of its (downcast, upcast) slots as None; if the whole selection
+    # is just that lone cast, profileRegions[0][0]/[0][1] is None. Guard against
+    # dereferencing it -- when there is no paired profile the paired loop below
+    # is empty, so regionIndex only needs a valid (non-2) placeholder and the
+    # lone cast is resolved from its own slot in the last-profile block.
+    first = profileRegions[0]
+    firstHasBothCasts = None not in first
     if direction == "down":
-        regionIndex = 0 if profileRegions[0][0].isdowncast() else 1
+        regionIndex = 0 if (firstHasBothCasts and first[0].isdowncast()) else 1
     elif direction == "up":
-        regionIndex = 1 if profileRegions[0][1].isupcast() else 0
+        regionIndex = 1 if (firstHasBothCasts and first[1].isupcast()) else 0
     else:
         regionIndex = 2
 
@@ -685,13 +694,19 @@ def _getprofilesindices_from_data(
 
     # deal with the last profile separately, it could contain a pair of casts or single cast
     p = profileRegions[-1]
-    if None in p:  # unequal number of up and downcast
+    if None in p:  # unequal number of up and downcast: a lone (odd trailing) cast
+        # getprofilesorerror keeps the lone cast in its (downRegion, upRegion, ...)
+        # slot, so the surviving slot tells us the cast's direction directly:
+        # index 0 present -> downcast, index 1 present -> upcast. Resolve it from
+        # the cast itself rather than from profileRegions[0], which may itself be
+        # this lone cast (and thus hold a None) when it is the only selection.
+        loneIsDowncast = p[0] is not None
         p = list(p)
         p.remove(None)
         if (
-            (regionIndex == 2)
-            or (profileRegions[0][0].isdowncast() and direction == "down")
-            or (profileRegions[0][0].isupcast() and direction == "up")
+            (direction == "both")
+            or (loneIsDowncast and direction == "down")
+            or (not loneIsDowncast and direction == "up")
         ):
             indices = np.flatnonzero(
                 np.logical_and(
@@ -730,6 +745,18 @@ def _getprofilesindices_from_data(
             )
 
         profileDataIndices.append(indices.tolist())
+
+    # The only way to reach here empty-handed is a selection that reduced to a
+    # single lone (odd trailing) cast whose one direction is not the requested
+    # one (e.g. profiles=[N], direction="down" where profile N has only an
+    # upcast). Bulk selections still return their valid profiles above; this
+    # guard replaces a former AttributeError with an actionable message.
+    if not profileDataIndices:
+        raise ValueError(
+            f"No {direction}cast found for the requested profile(s). The selected "
+            "profile contains only a single cast in the opposite direction; request "
+            "the available cast direction or use direction='both'."
+        )
 
     return profileDataIndices
 
@@ -773,8 +800,26 @@ def getprofilesindicessortedbycast(
 
     profileRegions = self.getprofilesorerror(profiles)
     if direction == "both":
-        up = self.getprofilesindices(profiles, "up", schedule)
-        down = self.getprofilesindices(profiles, "down", schedule)
+        # This composite path re-queries the two casts separately. When the
+        # selection reduces to a single lone (odd trailing) cast, only one of
+        # these sub-queries has any cast; the other raises the missing-direction
+        # ValueError. Degrade gracefully: keep whichever direction survives so
+        # that "both" returns the lone cast (mirroring getprofilesindices's own
+        # "both" handling) instead of propagating the circular advice. If BOTH
+        # sub-queries fail (e.g. a genuinely empty selection or a shared upstream
+        # error such as a bad schedule), re-raise so the caller still sees it.
+        upErr: Optional[ValueError] = None
+        downErr: Optional[ValueError] = None
+        try:
+            up = self.getprofilesindices(profiles, "up", schedule)
+        except ValueError as e:
+            up, upErr = [], e
+        try:
+            down = self.getprofilesindices(profiles, "down", schedule)
+        except ValueError as e:
+            down, downErr = [], e
+        if upErr is not None and downErr is not None:
+            raise upErr
         indices_bycasts = []
 
         for i in range(min(len(up), len(down))):
