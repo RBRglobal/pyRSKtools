@@ -120,6 +120,208 @@ class TestPostProcessors(unittest.TestCase):
                     lags = rsk.calculateCTlag(direction="both")
                     rsk.alignchannel(channel=Conductivity.longName, lag=lags)
 
+    def test_alignchannel_union_positive_lag_truncation(self):
+        # shiftfill="union" must truncate every channel + the
+        # timestamps by |lag| samples per cast. Reference is mRSKtools
+        # RSKalignchannel.m (lines ~172-189): a positive lag drops the FIRST
+        # |lag| rows of each cast. Golden per-cast numbers for the first four
+        # downcasts of the profiling fixture (lag=2) come from MATLAB:
+        #   [846, 1041, 1277, 926] -> [844, 1039, 1275, 924].
+        LAG = 2
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts_before = rsk.getprofilesindicessortedbycast(direction="down")
+            counts_before = [len(c) for c in casts_before]
+            n_casts = len(casts_before)
+            total_before = rsk.data.shape[0]
+
+            # Review F2b: capture the first cast's aligned-channel values before
+            # the shift so we can assert them afterwards.
+            first_cast_idx = np.array(casts_before[0])
+            orig_first_temp = rsk.data[Temperature.longName][first_cast_idx].copy()
+
+            rsk.alignchannel(
+                channel=Temperature.longName, lag=LAG, direction="down", shiftfill="union"
+            )
+
+            total_after = rsk.data.shape[0]
+            casts_after = rsk.getprofilesindicessortedbycast(direction="down")
+            counts_after = [len(c) for c in casts_after]
+
+            # The schedule-wide array shrinks by lag * n_aligned_casts rows.
+            self.assertEqual(total_before - total_after, LAG * n_casts)
+            # Every cast loses exactly LAG rows (MATLAB parity).
+            self.assertEqual(counts_after, [c - LAG for c in counts_before])
+            # Explicit MATLAB golden numbers for the first four downcasts.
+            self.assertEqual(counts_before[:4], [846, 1041, 1277, 926])
+            self.assertEqual(counts_after[:4], [844, 1039, 1275, 924])
+
+            # Review F2b: aligned-channel VALUE assertions for the first cast.
+            # A positive lag shifts the channel forward in time and union drops
+            # the leading LAG samples, so the value now surviving at cast row k
+            # is the original value from k samples earlier -> the surviving rows
+            # (a forward shift by LAG) equal the original cast values. The
+            # toolbox never writes the last surviving row of a cast (the start of
+            # the following cast; getProfileData in tests/common.py uses trim=1
+            # for the same reason), so that row keeps its original value.
+            surviving_temp = rsk.data[Temperature.longName][np.array(casts_after[0])]
+            self.assertEqual(surviving_temp.size, counts_after[0])
+            self.assertTrue(
+                np.array_equal(surviving_temp[:-1], orig_first_temp[: surviving_temp.size - 1])
+            )
+            self.assertEqual(surviving_temp[-1], orig_first_temp[-1])
+
+    def test_alignchannel_union_both_direction_total_shrink(self):
+        # With the default direction ("both") the union
+        # branch previously left the data length unchanged. It must now shrink
+        # by lag * n_aligned_casts rows.
+        LAG = 2
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            n_casts = len(rsk.getprofilesindicessortedbycast())
+            total_before = rsk.data.shape[0]
+
+            rsk.alignchannel(channel=Temperature.longName, lag=LAG, shiftfill="union")
+
+            self.assertEqual(total_before - rsk.data.shape[0], LAG * n_casts)
+
+    def test_alignchannel_union_both_direction_per_cast_documented(self):
+        # Pin the per-cast behaviour under the
+        # default direction="both" so future changes are deliberate.
+        # getprofilesindicessortedbycast lists down then up per profile, and the
+        # casts form one continuous chain: every cast's last row is the next
+        # cast's first row (a shared turnaround). A positive-lag union drops each
+        # cast's first LAG rows; the drop set is lag * n_casts UNIQUE rows, so
+        # the schedule-wide array shrinks by exactly lag * n_casts. But a per-cast
+        # re-count reads lag + 1 at each junction, because the neighbouring cast's
+        # dropped boundary row still falls inside this cast's (unadjusted) region.
+        LAG = 2
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts_before = rsk.getprofilesindicessortedbycast()
+            counts_before = [len(c) for c in casts_before]
+            n_casts = len(casts_before)
+            total_before = rsk.data.shape[0]
+
+            rsk.alignchannel(channel=Temperature.longName, lag=LAG, shiftfill="union")
+
+            counts_after = [len(c) for c in rsk.getprofilesindicessortedbycast()]
+
+            # Total removed is exactly lag * n_casts (no double counting).
+            self.assertEqual(total_before - rsk.data.shape[0], LAG * n_casts)
+            # Measured per-cast lengths for the first six casts (MATLAB fixture),
+            # pinned as they actually are under the flat-array semantics.
+            self.assertEqual(counts_before[:6], [846, 2119, 1041, 2096, 1277, 2908])
+            self.assertEqual(counts_after[:6], [843, 2116, 1038, 2093, 1274, 2905])
+            # Each of those junction casts loses lag + 1, not lag.
+            self.assertEqual(
+                [b - a for b, a in zip(counts_before, counts_after)][:6], [LAG + 1] * 6
+            )
+
+    def test_alignchannel_union_negative_lag_drops_cast_ends(self):
+        # A negative lag drops the LAST |lag| rows of each cast.
+        LAG = -2
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts_before = rsk.getprofilesindicessortedbycast(direction="down")
+            counts_before = [len(c) for c in casts_before]
+            n_casts = len(casts_before)
+            total_before = rsk.data.shape[0]
+
+            ts = rsk.data["timestamp"]
+            first_ts = [ts[c[0]] for c in casts_before]
+            # After dropping the last |lag| rows the surviving last sample is the
+            # original (N - |lag|)-th, i.e. index N + LAG - 1 (LAG is negative).
+            expected_last_ts = [ts[c[len(c) + LAG - 1]] for c in casts_before]
+
+            rsk.alignchannel(
+                channel=Temperature.longName, lag=LAG, direction="down", shiftfill="union"
+            )
+
+            casts_after = rsk.getprofilesindicessortedbycast(direction="down")
+            counts_after = [len(c) for c in casts_after]
+            ts2 = rsk.data["timestamp"]
+
+            self.assertEqual(total_before - rsk.data.shape[0], abs(LAG) * n_casts)
+            self.assertEqual(counts_after, [c - abs(LAG) for c in counts_before])
+            for i, c in enumerate(casts_after):
+                # The first sample of each cast is preserved (the drop is at the end).
+                self.assertEqual(ts2[c[0]], first_ts[i])
+                # The last surviving sample is the original (N - |lag|)-th sample.
+                self.assertEqual(ts2[c[-1]], expected_last_ts[i])
+
+    def test_alignchannel_union_preserves_other_channels(self):
+        # Union only shifts the aligned channel; every OTHER
+        # channel keeps its original values at the surviving rows (they are not
+        # shifted, only the truncated rows are removed).
+        LAG = 2
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts_before = rsk.getprofilesindicessortedbycast(direction="down")
+            cond_before = rsk.data[Conductivity.longName].copy()
+            # For a positive lag the surviving rows of each cast are idx[LAG:].
+            expected_cond = [cond_before[np.array(c[LAG:])] for c in casts_before]
+
+            rsk.alignchannel(
+                channel=Temperature.longName, lag=LAG, direction="down", shiftfill="union"
+            )
+
+            casts_after = rsk.getprofilesindicessortedbycast(direction="down")
+            cond_after = rsk.data[Conductivity.longName]
+            for i, c in enumerate(casts_after):
+                got = cond_after[np.array(c)]
+                self.assertEqual(got.size, expected_cond[i].size)
+                self.assertTrue(np.array_equal(got, expected_cond[i], equal_nan=True))
+
+    def test_alignchannel_nonunion_length_unchanged(self):
+        # Regression guard: non-union shiftfills never change the
+        # number of samples.
+        for fill in ("nan", "zeroorderhold", "mirror"):
+            with RSK(MATLAB_RSK.as_posix()) as rsk:
+                rsk.readdata()
+                total_before = rsk.data.shape[0]
+                rsk.alignchannel(
+                    channel=Temperature.longName, lag=2, direction="down", shiftfill=fill
+                )
+                self.assertEqual(rsk.data.shape[0], total_before)
+
+    def test_alignchannel_union_seconds(self):
+        # The lagunits="seconds" union path must trim
+        # each cast by the number of samples spanned by the time lag and must not
+        # leave any NaN in the surviving rows. The "seconds" path interpolates
+        # onto the shifted timestamps, which introduces leading NaNs; union then
+        # drops exactly those samples. The MATLAB fixture samples at 8 Hz, so a
+        # 1-second lag trims 8 samples per downcast.
+        SECLAG = 1.0
+        TRIM = 8
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts_before = rsk.getprofilesindicessortedbycast(direction="down")
+            counts_before = [len(c) for c in casts_before]
+            n_casts = len(casts_before)
+            total_before = rsk.data.shape[0]
+
+            rsk.alignchannel(
+                channel=Temperature.longName,
+                lag=SECLAG,
+                direction="down",
+                shiftfill="union",
+                lagunits="seconds",
+            )
+
+            casts_after = rsk.getprofilesindicessortedbycast(direction="down")
+            counts_after = [len(c) for c in casts_after]
+
+            # Correct per-cast shrink: every downcast loses TRIM samples.
+            self.assertEqual(total_before - rsk.data.shape[0], TRIM * n_casts)
+            self.assertEqual(counts_after, [c - TRIM for c in counts_before])
+            self.assertEqual(counts_before[:4], [846, 1041, 1277, 926])
+            self.assertEqual(counts_after[:4], [838, 1033, 1269, 918])
+
+            # No NaN leaked into any surviving row of the aligned channel.
+            for c in casts_after:
+                surviving = rsk.data[Temperature.longName][np.array(c)]
+                self.assertFalse(np.isnan(surviving).any())
     def test_alignchannel_log(self):
         # A scalar lag broadcast across many casts must collapse to
         # the single value with units, not repeat once per cast.
