@@ -8,6 +8,7 @@ import profile
 from re import I
 from statistics import median
 import unittest
+from unittest import mock
 import numpy as np
 
 # Module imports
@@ -92,7 +93,10 @@ class TestPostProcessors(unittest.TestCase):
                 profiles=range(4),
             )
 
-            for pyProfileData, mProfileData in getProfileData(rsk, mRSK):
+            # Only downcasts are aligned, so each upcast's first sample (shared
+            # with the aligned downcast before it) differs from mRSKtools'
+            # separate copy.
+            for pyProfileData, mProfileData in getProfileData(rsk, mRSK, lead=1):
                 self.assertTrue(np.equal(pyProfileData, mProfileData).all())
 
             # ---- Test 3: shift conductivity channel from all downcasts with optimal lag from RSKcalculateCTlag.m ----
@@ -135,7 +139,7 @@ class TestPostProcessors(unittest.TestCase):
             n_casts = len(casts_before)
             total_before = rsk.data.shape[0]
 
-            # Review F2b: capture the first cast's aligned-channel values before
+            # Capture the first cast's aligned-channel values before
             # the shift so we can assert them afterwards.
             first_cast_idx = np.array(casts_before[0])
             orig_first_temp = rsk.data[Temperature.longName][first_cast_idx].copy()
@@ -156,20 +160,16 @@ class TestPostProcessors(unittest.TestCase):
             self.assertEqual(counts_before[:4], [846, 1041, 1277, 926])
             self.assertEqual(counts_after[:4], [844, 1039, 1275, 924])
 
-            # Review F2b: aligned-channel VALUE assertions for the first cast.
+            # Aligned-channel VALUE assertions for the first cast.
             # A positive lag shifts the channel forward in time and union drops
             # the leading LAG samples, so the value now surviving at cast row k
             # is the original value from k samples earlier -> the surviving rows
-            # (a forward shift by LAG) equal the original cast values. The
-            # toolbox never writes the last surviving row of a cast (the start of
-            # the following cast; getProfileData in tests/common.py uses trim=1
-            # for the same reason), so that row keeps its original value.
+            # (a forward shift by LAG) equal the original cast values. Only
+            # downcasts are selected, so each one also owns (and shifts) its
+            # last sample, the turning sample it shares with the next upcast.
             surviving_temp = rsk.data[Temperature.longName][np.array(casts_after[0])]
             self.assertEqual(surviving_temp.size, counts_after[0])
-            self.assertTrue(
-                np.array_equal(surviving_temp[:-1], orig_first_temp[: surviving_temp.size - 1])
-            )
-            self.assertEqual(surviving_temp[-1], orig_first_temp[-1])
+            self.assertTrue(np.array_equal(surviving_temp, orig_first_temp[: surviving_temp.size]))
 
     def test_alignchannel_union_both_direction_total_shrink(self):
         # With the default direction ("both") the union
@@ -866,6 +866,175 @@ class TestPostProcessors(unittest.TestCase):
                 rsk.derivedepth()
                 rsk.derivevelocity()
                 _ = rsk.removeloops(threshold=0.1)
+
+
+class TestCastTurningSample(unittest.TestCase):
+    """Adjacent casts share their turning sample. When both casts are
+    processed the later cast owns it; when only one is, that cast does. So
+    with direction="down" (no adjacent casts selected) every sample of every
+    downcast, including the last, must be processed."""
+
+    def _downcasts(self, rsk):
+        casts = [np.array(c) for c in rsk.getprofilesindices(direction="down")]
+        self.assertGreater(len(casts), 2)
+        return casts
+
+    def test_despike_processes_last_sample_of_each_selected_cast(self):
+        name = Temperature.longName
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            lasts = [int(c[-1]) for c in self._downcasts(rsk)]
+            rsk.data[name][lasts] += 100.0
+
+            # With a 3-sample window, mirror padding repeats the end sample,
+            # so a spike on a cast's last sample is its own median and can't
+            # be seen; 5 samples reach past it.
+            spikes = rsk.despike(channels=name, direction="down", windowLength=5)
+
+            self.assertTrue(set(lasts) <= set(int(i) for i in spikes[name]))
+            self.assertTrue(np.all(np.isnan(rsk.data[name][lasts])))
+
+    def test_correcthold_processes_last_sample_of_each_selected_cast(self):
+        name = Temperature.longName
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts = self._downcasts(rsk)
+            lasts = [int(c[-1]) for c in casts]
+            for c in casts:
+                rsk.data[name][c[-1]] = rsk.data[name][c[-2]]
+
+            holds = rsk.correcthold(channels=name, direction="down")
+
+            self.assertTrue(set(lasts) <= set(int(i) for i in holds[name]))
+            self.assertTrue(np.all(np.isnan(rsk.data[name][lasts])))
+
+    def test_correctTM_processes_last_sample_of_each_selected_cast(self):
+        from pyrsktools._rsk.post_processors import _correctTM
+
+        alpha, beta = 0.04, 0.1
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts = self._downcasts(rsk)
+            temperature = rsk.data[Temperature.longName].copy()
+            before = rsk.data[Conductivity.longName].copy()
+            fs = round(1 / rsk.scheduleInfos[0].samplingperiod())
+            a = 4 * fs / 2 * alpha / beta * 1 / (1 + 4 * fs / 2 / beta)
+            b = 1 - 2 * a / alpha
+
+            rsk.correctTM(alpha=alpha, beta=beta, direction="down")
+
+            applied = rsk.data[Conductivity.longName] - before
+            for k, c in enumerate(casts):
+                with self.subTest(cast=k):
+                    expected = _correctTM(temperature[c], rsk.data["timestamp"][c], a, b, 1.0)
+                    self.assertNotEqual(expected[-1], 0.0)
+                    np.testing.assert_allclose(applied[c], expected, rtol=1e-9, atol=1e-12)
+
+    def test_correcthold_hold_on_turning_sample_is_corrected(self):
+        # Only the earlier cast can see a hold on the turning sample (the later
+        # cast starts with it), so with both casts processed that correction
+        # must still be written and reported. The turning sample is the
+        # earlier cast's last, so "interp" has nothing after it and gives NaN.
+        name = Temperature.longName
+        for action in ("nan", "interp"):
+            with self.subTest(action=action), RSK(MATLAB_RSK.as_posix()) as rsk:
+                rsk.readdata()
+                casts = [np.array(c) for c in rsk.getprofilesindicessortedbycast(direction="both")]
+                turning = [
+                    int(c[-1]) for k, c in enumerate(casts[:-1]) if casts[k + 1][0] == c[-1]
+                ]
+                self.assertGreater(len(turning), 2)
+                rsk.data[name][turning] = rsk.data[name][[t - 1 for t in turning]]
+
+                holdpts = rsk.correcthold(channels=name, direction="both", action=action)
+
+                self.assertTrue(set(turning) <= set(holdpts[name].tolist()))
+                self.assertTrue(np.all(np.isnan(rsk.data[name][turning])))
+
+    def test_alignchannel_processes_last_sample_of_each_selected_cast(self):
+        name = Temperature.longName
+        lag = 2
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts = self._downcasts(rsk)
+            original = rsk.data[name].copy()
+
+            rsk.alignchannel(channel=name, lag=lag, direction="down")
+
+            for k, c in enumerate(casts):
+                with self.subTest(cast=k):
+                    expected = utils.shiftarray(original[c], lag, "zeroorderhold")
+                    np.testing.assert_array_equal(rsk.data[name][c], expected)
+
+    def test_alignchannel_turning_sample_takes_later_cast_value(self):
+        name = Temperature.longName
+        lag = 2
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts = [np.array(c) for c in rsk.getprofilesindicessortedbycast(direction="both")]
+            original = rsk.data[name].copy()
+
+            rsk.alignchannel(channel=name, lag=lag, direction="both")
+
+            for k, c in enumerate(casts):
+                expected = utils.shiftarray(original[c], lag, "zeroorderhold")
+                nextStartsHere = k + 1 < len(casts) and casts[k + 1][0] == c[-1]
+                owned = slice(0, -1) if nextStartsHere else slice(None)
+                with self.subTest(cast=k):
+                    np.testing.assert_array_equal(rsk.data[name][c][owned], expected[owned])
+
+    def test_smooth_processes_last_sample_of_each_selected_cast(self):
+        name = Temperature.longName
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts = self._downcasts(rsk)
+            rsk.data[name][[int(c[-1]) for c in casts]] += 100.0
+            original = rsk.data[name].copy()
+
+            rsk.smooth(channels=name, filter="median", windowLength=5, direction="down")
+
+            for k, c in enumerate(casts):
+                with self.subTest(cast=k):
+                    expected = utils.runmed(original[c], 5)
+                    np.testing.assert_array_equal(rsk.data[name][c], expected)
+
+    def test_correcttau_processes_last_sample_of_each_selected_cast(self):
+        from pyrsktools._rsk.post_processors import _correcttau
+
+        name = Temperature.longName
+        tauResponse = 2
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            casts = self._downcasts(rsk)
+            original = rsk.data[name].copy()
+            dt = rsk.scheduleInfos[0].samplingperiod()
+            r = np.exp(-dt / tauResponse)
+            s = 0.0  # tauSmooth = 0
+
+            rsk.correcttau(channel=name, tauResponse=tauResponse, direction="down")
+
+            for k, c in enumerate(casts):
+                with self.subTest(cast=k):
+                    expected = _correcttau(original[c], rsk.data["timestamp"][c], r, s)
+                    self.assertNotEqual(expected[-1], original[c][-1])
+                    np.testing.assert_allclose(rsk.data[name][c], expected, rtol=1e-12)
+
+    def test_empty_cast_is_skipped(self):
+        # A cast whose time range holds no samples in the schedule arrives as
+        # an empty index list; per-cast functions must pass over it.
+        name = Temperature.longName
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            cast = rsk.getprofilesindicessortedbycast(profiles=1, direction="down")[0]
+            with mock.patch.object(
+                RSK, "getprofilesindicessortedbycast", return_value=[[], cast]
+            ):
+                rsk.alignchannel(channel=name, lag=0, direction="down")
+                rsk.correctTM(alpha=0.04, beta=0.1, direction="down")
+                rsk.smooth(channels=name, windowLength=5, direction="down")
+                rsk.correcttau(channel=name, tauResponse=2, direction="down")
+                rsk.despike(channels=name, direction="down")
+                rsk.correcthold(channels=name, direction="down")
 
 
 class TestCorrectedO2Channels(unittest.TestCase):

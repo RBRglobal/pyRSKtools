@@ -154,6 +154,23 @@ def _checkLag(lag: npt.NDArray, castNumber: int, lagunits: str) -> npt.NDArray:
     return lags
 
 
+def _ownedsamples(castIndices: Sequence[Sequence[int]]) -> List[npt.NDArray]:
+    """For each cast (in time order), a mask of the samples it writes back.
+
+    Adjacent casts share their turning sample. When both casts are processed
+    the later cast owns that sample, so the earlier one leaves it out; when
+    the next cast is not processed, the cast keeps all of its samples.
+    """
+    masks = []
+    for k, indices in enumerate(castIndices):
+        mask = np.ones(len(indices), dtype=bool)
+        nextCast = castIndices[k + 1] if k + 1 < len(castIndices) else []
+        if len(indices) > 0 and len(nextCast) > 0 and nextCast[0] == indices[-1]:
+            mask[-1] = False
+        masks.append(mask)
+    return masks
+
+
 def alignchannel(
     self: RSK,
     channel: str,
@@ -201,6 +218,9 @@ def alignchannel(
     .. image:: /img/RSKalignchannel.png
         :scale: 50%
         :alt: shiftfill options diagram
+
+    Consecutive casts share their turning sample. When both casts are processed, that sample takes the value
+    computed for the later cast; when only one of them is, that cast processes it.
 
     Example:
 
@@ -263,6 +283,7 @@ def alignchannel(
     # For shiftfill="union" we accumulate the flat, schedule-wide row indices to
     # remove and delete them once, after the loop (see the union branch below).
     unionDropRows: List[npt.NDArray] = []
+    owned = _ownedsamples(profileIndices)
 
     for i, indices in enumerate(profileIndices):
         channelData = data[channel][indices]
@@ -332,10 +353,11 @@ def alignchannel(
             # casts. Instead, write the shifted channel at the surviving
             # (original) indices and remember which rows to drop; a single
             # np.delete after the loop removes them all at once.
-            idx = np.asarray(indices)
+            idx = np.asarray(indices, dtype=np.int64)
             trim = abs(sampleLag)
             if lags[i] > 0:
                 keptIndices = idx[trim:]
+                keptOwned = owned[i][trim:]
                 unionDropRows.append(idx[:trim])
                 # In the "samples" path shiftarray already returned the trimmed
                 # channel; in the "seconds" path channelShifted is full length.
@@ -343,14 +365,12 @@ def alignchannel(
             else:  # lags[i] < 0
                 keep = idx.size - trim
                 keptIndices = idx[:keep]
+                keptOwned = owned[i][:keep]
                 unionDropRows.append(idx[keep:])
                 keptChan = channelShifted if lagunits == "samples" else channelShifted[:keep]
-            # skip the last point which is the start of the following cast
-            data[channel][keptIndices[:-1]] = keptChan[:-1]
+            data[channel][keptIndices[keptOwned]] = keptChan[keptOwned]
         else:
-            data[channel][indices[:-1]] = channelShifted[
-                :-1
-            ]  # skip the last point which is the start of the following cast
+            data[channel][np.asarray(indices, dtype=np.int64)[owned[i]]] = channelShifted[owned[i]]
 
     # Union: now that every cast has been written at its original indices, drop
     # the accumulated mismatched rows in a single pass. np.delete returns a new
@@ -713,7 +733,9 @@ def correcthold(
     data measured during the previous sample, a simple technique called a zero-order hold.
 
     This method identifies zero-hold points by looking for where consecutive differences for each channel are equal to zero
-    and replaces them with an interpolated value or a NaN.
+    and replaces them with an interpolated value or a NaN. Each cast is checked on its own samples. The turning sample
+    shared by two consecutive casts can only be found as a hold by the earlier cast (it is the later cast's first
+    sample), so the earlier cast's correction of it is kept.
 
     An example of where zero-order holds are important is when computing the vertical profiling rate from pressure.
     Zero-order hold points produce spikes in the profiling rate at regular intervals, which can cause the points to
@@ -755,20 +777,35 @@ def correcthold(
     channelNames, _ = self.getchannelnamesandunits(channels)
 
     holdpts = {}
+    owned = _ownedsamples(profileIndices)
 
     for channelName in channelNames:
+        original = data[channelName].copy()
         pts = np.array([], dtype="int64")
-        for indices in profileIndices:
+        turningIndices = np.array([], dtype="int64")
+        turningValues = np.array([], dtype=original.dtype)
+        for indices, mask in zip(profileIndices, owned):
+            indices = np.asarray(indices, dtype=np.int64)
+            if indices.size == 0:
+                continue
             correctedChannelData, correctedIndices = _correcthold(
-                data[channelName][indices],
+                original[indices],
                 data["timestamp"][indices],
                 action,
             )
 
             if correctedIndices.size > 0:
-                data[channelName][indices[:-1]] = correctedChannelData[:-1]
-                pts = np.append(pts, np.array(indices, "int64")[correctedIndices])
+                data[channelName][indices[mask]] = correctedChannelData[mask]
+                pts = np.append(pts, indices[correctedIndices])
+                # A hold is found by comparing a sample with the one before
+                # it, so the later cast can never flag the turning sample it
+                # starts with. When this cast flags the turning sample it
+                # hands on, its correction stands.
+                handedOn = correctedIndices[~mask[correctedIndices]]
+                turningIndices = np.append(turningIndices, indices[handedOn])
+                turningValues = np.append(turningValues, correctedChannelData[handedOn])
 
+        data[channelName][turningIndices] = turningValues
         if pts.size > 0:
             holdpts[channelName] = pts
 
@@ -862,6 +899,10 @@ def despike(
     The default behaviour is to replace the flagged values with NaNs. Flagged values can also be replaced with reference values, or
     replaced with values linearly interpolated from neighbouring "good" values.
 
+    Consecutive casts share their turning sample. When both casts are processed, that sample takes the value
+    computed for the later cast; when only one of them is, that cast processes it.
+    A spike on the turning sample is therefore reported only if the cast that writes it flags it.
+
     Example:
 
     >>> spikes = rsk.despike(channel="Temperature", profiles=range(0, 4), direction="down",
@@ -904,10 +945,14 @@ def despike(
         )
 
     spikepts = {}
+    owned = _ownedsamples(dataIndices)
 
     for channelName in channelNames:
         pts = np.array([], dtype="int64")
-        for indices in dataIndices:
+        for indices, mask in zip(dataIndices, owned):
+            indices = np.asarray(indices, dtype=np.int64)
+            if indices.size == 0:
+                continue
             despikedData, despikedIndices = _despike(
                 data[channelName][indices],
                 data["timestamp"][indices],
@@ -917,8 +962,9 @@ def despike(
             )
 
             if despikedIndices.size > 0:
-                data[channelName][indices[:-1]] = despikedData[:-1]
-                pts = np.append(pts, np.array(indices, "int64")[despikedIndices])
+                data[channelName][indices[mask]] = despikedData[mask]
+                despikedIndices = despikedIndices[mask[despikedIndices]]
+                pts = np.append(pts, indices[despikedIndices])
 
         if pts.size > 0:
             spikepts[channelName] = np.unique(pts)
@@ -964,6 +1010,9 @@ def smooth(
     The median filter is less sensitive to extremes (best for spike removal), whereas the boxcar and triangle filters
     are more effective at noise reduction and smoothing.
 
+    Consecutive casts share their turning sample. When both casts are processed, that sample takes the value
+    computed for the later cast; when only one of them is, that cast processes it.
+
     Example:
 
     >>> rsk.smooth(channels=["temperature", "salinity"], windowLength=17)
@@ -1006,29 +1055,23 @@ def smooth(
             profiles=profiles, direction=direction, schedule=scheduleId
         )
 
+    if filter == "boxcar":
+        runfilter = utils.runavg
+    elif filter == "median":
+        runfilter = utils.runmed
+    elif filter == "triangle":
+        runfilter = utils.runtriang
+    else:
+        raise ValueError(f"Invalid filter method name: {filter}")
+
+    owned = _ownedsamples(dataIndices)
     for i in range(len(channelNames)):
-        for indices in dataIndices:
-            lastValue = data[channelNames[i]][indices[-1]]
-            if filter == "boxcar":
-                data[channelNames[i]][indices] = utils.runavg(
-                    data[channelNames[i]][indices], windowLength
-                )
-                if len(dataIndices) > 1:
-                    data[channelNames[i]][indices[-1]] = lastValue
-            elif filter == "median":
-                data[channelNames[i]][indices] = utils.runmed(
-                    data[channelNames[i]][indices], windowLength
-                )
-                if len(dataIndices) > 1:
-                    data[channelNames[i]][indices[-1]] = lastValue
-            elif filter == "triangle":
-                data[channelNames[i]][indices] = utils.runtriang(
-                    data[channelNames[i]][indices], windowLength
-                )
-                if len(dataIndices) > 1:
-                    data[channelNames[i]][indices[-1]] = lastValue
-            else:
-                raise ValueError(f"Invalid filter method name: {filter}")
+        for indices, mask in zip(dataIndices, owned):
+            indices = np.asarray(indices, dtype=np.int64)
+            if indices.size == 0:
+                continue
+            smoothed = runfilter(data[channelNames[i]][indices], windowLength)
+            data[channelNames[i]][indices[mask]] = smoothed[mask]
 
     self.dataArrays[scheduleId - 1] = data
     self.appendlog(
@@ -1334,6 +1377,9 @@ def correctTM(
     temperature gradients. The heat transfer changes the water temperature and hence the measured conductivity.
     This effect will impact the derived salinity and density in the form of sharp spikes and even a bias under certain conditions.
 
+    Consecutive casts share their turning sample. When both casts are processed, that sample takes the value
+    computed for the later cast; when only one of them is, that cast processes it.
+
     Example:
 
     >>> rsk.correctTM(alpha=0.04, beta=0.1)
@@ -1372,9 +1418,12 @@ def correctTM(
         profiles=profiles, direction=direction, schedule=scheduleId
     )
 
-    for indices in profileIndices:
+    for indices, mask in zip(profileIndices, _ownedsamples(profileIndices)):
+        indices = np.asarray(indices, dtype=np.int64)
+        if indices.size == 0:
+            continue
         correction = _correctTM(temperature[indices], timestamp[indices], a, b, gamma)
-        conductivity[indices[:-1]] += correction[:-1]
+        conductivity[indices[mask]] += correction[mask]
 
     self.appendlog(
         f"Thermal mass correction applied to conductivity with alpha = {alpha}, beta = {beta} s^-1, and gamma = {gamma}{self._schedule_qualifier(scheduleId, 'in')}."
@@ -1463,6 +1512,9 @@ def correcttau(
     to evaluate the use of other algorithms that have been tested on oxygen optode data, such as the "bilinear" filter
     (Bittig et al., 2014).
 
+    Consecutive casts share their turning sample. When both casts are processed, that sample takes the value
+    computed for the later cast; when only one of them is, that cast processes it.
+
     Example:
 
     >>> rsk.correcttau(channel="dissolved_o2_saturation", tauResponse=8, direction="down", profiles=1)
@@ -1502,11 +1554,12 @@ def correcttau(
         r = np.exp(np.true_divide(-dt, tauResponse))
         s = np.exp(np.true_divide(-dt, tauSmooth))
 
-    for i, indices in enumerate(profileIndices):
-        lastValue = data[channel][indices[-1]]
-
-        data[channel][indices] = _correcttau(channelData[indices], timestamp[indices], r, s)
-        data[channel][indices[-1]] = lastValue
+    for indices, mask in zip(profileIndices, _ownedsamples(profileIndices)):
+        indices = np.asarray(indices, dtype=np.int64)
+        if indices.size == 0:
+            continue
+        corrected = _correcttau(channelData[indices], timestamp[indices], r, s)
+        data[channel][indices[mask]] = corrected[mask]
 
     self.dataArrays[scheduleId - 1] = data
     self.appendlog(

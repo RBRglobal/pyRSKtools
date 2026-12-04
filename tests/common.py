@@ -192,8 +192,12 @@ def readMatlabChannelDataByName(
 
 
 def getProfileData(
-    pyRSK: RSK, mRSK: dict, trim: int = 1
+    pyRSK: RSK, mRSK: dict, trim: int = 1, lead: int = 0
 ) -> Iterator[Tuple[npt.NDArray, npt.NDArray]]:
+    # trim/lead drop that many samples from the end/start of every cast.
+    # mRSKtools keeps the turning sample shared by two casts as a separate
+    # copy in each cast, while pyRSKtools has a single sample; when only one
+    # of the two casts is processed, the unprocessed cast's copy differs.
     upIndices = pyRSK.getprofilesindices(direction="up")
     downIndices = pyRSK.getprofilesindices(direction="down")
 
@@ -233,9 +237,12 @@ def getProfileData(
             # mChannelData = np.concatenate((mDownData[:, j],  mUpData[:, j]))
 
             pyChannelData = np.concatenate(
-                (pyDownData[channelNames[j]][:-trim], pyUpData[channelNames[j]][:-trim])
+                (
+                    pyDownData[channelNames[j]][lead:-trim],
+                    pyUpData[channelNames[j]][lead:-trim],
+                )
             )
-            mChannelData = np.concatenate((mDownData[:-trim, j], mUpData[:-trim, j]))
+            mChannelData = np.concatenate((mDownData[lead:-trim, j], mUpData[lead:-trim, j]))
 
             pyProfileData.append(pyChannelData)
             mProfileData.append(mChannelData)
