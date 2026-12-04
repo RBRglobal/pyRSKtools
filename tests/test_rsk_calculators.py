@@ -515,6 +515,38 @@ class TestCalculators(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         rsk.deriveO2(toDerive="saturation")
 
+    def test_deriveO2_saturation_from_saturated_water_is_100_percent(self):
+        # Independent reference: Garcia & Gordon (1992) solubility from GSW,
+        # in umol/kg, converted to each concentration unit. Water holding
+        # exactly that concentration is at 100 % saturation, whatever the unit.
+        umolPerMl = 44.659  # same factors as deriveO2(toDerive="concentration")
+        mgPerMl = 1.4276
+        for unit, perMl in [("µmol/l", umolPerMl), ("ml/l", 1.0), ("mg/l", mgPerMl)]:
+            with self.subTest(unit=unit):
+                with RSK(MATLAB_RSK.as_posix()) as rsk:
+                    rsk.readdata()
+                    rsk.derivesalinity()
+                    temperature = rsk.data[Temperature.longName]
+                    salinity = rsk.data[Salinity.longName]
+                    # Solubility is defined at the surface, so in-situ T and a
+                    # surface density are close enough for a 1 % check.
+                    o2solUmolKg = gsw.O2sol_SP_pt(salinity, temperature)
+                    SA = gsw.SR_from_SP(salinity)
+                    density = gsw.rho(SA, gsw.CT_from_t(SA, temperature, 0), 0)  # kg/m^3
+                    saturated = o2solUmolKg * density / 1000.0 / umolPerMl * perMl
+
+                    # Creates the concentration channel in this unit, then
+                    # replaces its values with the saturated concentration.
+                    rsk.deriveO2(toDerive="concentration", unit=unit)
+                    rsk.data[DissolvedO2Concentration.longName][:] = saturated
+
+                    rsk.deriveO2(toDerive="saturation")
+
+                    result = rsk.data[DissolvedO2Saturation.longName]
+                    mask = np.isfinite(result) & np.isfinite(saturated)
+                    self.assertGreater(mask.sum(), 10000)
+                    np.testing.assert_allclose(result[mask], 100.0, rtol=1e-2)
+
     def test_derivebuoyancy(self):
         # ----- Golden RSK tests -----
 

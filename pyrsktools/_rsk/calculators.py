@@ -717,12 +717,15 @@ def _derivesaturation(
             + salinity * salinity * gc0
         )
 
+        # coef is the saturated concentration in ml/l (Garcia and Gordon
+        # combined fit), so saturation (%) = 100 * concentration[ml/l] / coef.
         if unit == "µmol/l":
             saturation = (2.2414) * concentration / coef
         elif unit == "ml/l":
-            saturation = (2.2414 / 44.659) * concentration / coef
+            saturation = 100.0 * concentration / coef
         elif unit == "mg/l":
-            saturation = (1.4276 * 2.2414 / 44.659) * concentration / coef
+            # mg/l -> ml/l: divide by the O2 density used for the forward conversion
+            saturation = (100.0 / 1.4276) * concentration / coef
         else:
             raise ValueError(f"Invalid/unsupported unit for O2 concentration: {unit}")
 
