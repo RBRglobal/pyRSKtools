@@ -15,6 +15,7 @@ from pyrsktools.datatypes import *
 from common import RSK_FILES, MATLAB_RSK, MATLAB_DATA_DIR, BPR_RSK, APT_CERVELLO_RSK, RSK_FILES_BPR
 from common import CSV_FILES, GOLDEN_CSV
 from common import readMatlabFile, readMatlabChannelDataByName
+from common import V300_MULTI_RSK
 
 
 class TestCalculators(unittest.TestCase):
@@ -514,6 +515,69 @@ class TestCalculators(unittest.TestCase):
                     # We also expect an error to occur if we try to derive saturation without concentration
                     with self.assertRaises(ValueError):
                         rsk.deriveO2(toDerive="saturation")
+
+    def test_deriveO2_concentration_rederived_updates_unit(self):
+        # Re-deriving concentration in another unit must relabel the existing
+        # channel, or a saturation derived from it uses the wrong unit factor.
+        def concentrationUnit(rsk):
+            return [
+                c.units for c in rsk.channels if c.longName == DissolvedO2Concentration.longName
+            ]
+
+        for first, second in [("µmol/l", "ml/l"), ("ml/l", "mg/l"), ("mg/l", "µmol/l")]:
+            with self.subTest(first=first, second=second):
+                with RSK(MATLAB_RSK.as_posix()) as rsk:
+                    rsk.readdata()
+                    rsk.derivesalinity()
+                    rsk.deriveO2(toDerive="concentration", unit=first)
+                    rsk.deriveO2(toDerive="concentration", unit=second)
+                    self.assertEqual(concentrationUnit(rsk), [second])
+
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.derivesalinity()
+            measured = rsk.data[DissolvedO2Saturation.longName].copy()
+            rsk.deriveO2(toDerive="concentration", unit="ml/l")
+            rsk.deriveO2(toDerive="concentration", unit="µmol/l")
+
+            rsk.deriveO2(toDerive="saturation")
+
+            # Same round-trip tolerance as test_deriveO2 (Weiss there, Garcia
+            # and Gordon back).
+            derived = rsk.data[DissolvedO2Saturation.longName]
+            mask = np.isfinite(measured) & np.isfinite(derived)
+            self.assertGreater(mask.sum(), 10000)
+            np.testing.assert_allclose(derived[mask], measured[mask], atol=1e-1)
+
+    def test_deriveO2_concentration_unit_change_needs_every_schedule(self):
+        # The channel has one unit for all schedules, so changing it for some
+        # schedules only would leave the others' values mislabelled.
+        name = DissolvedO2Concentration.longName
+        with RSK(V300_MULTI_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.derivesalinity()
+            # This fixture's measured saturation is empty; any value will do.
+            for d in rsk.dataArrays:
+                d[DissolvedO2Saturation.longName] = 90.0
+            rsk.deriveO2(toDerive="concentration", unit="µmol/l")
+            labels = [s.label for s in rsk.schedules]
+            before = [d[name].copy() for d in rsk.dataArrays]
+            self.assertTrue(all(np.isfinite(b).any() for b in before))
+
+            unitBefore = [c.units for c in rsk.channels if c.longName == name]
+            with self.assertRaisesRegex(ValueError, "not selected"):
+                rsk.deriveO2(toDerive="concentration", unit="ml/l", schedules=labels[1])
+            for d, b in zip(rsk.dataArrays, before):
+                np.testing.assert_array_equal(d[name], b)
+            self.assertEqual([c.units for c in rsk.channels if c.longName == name], unitBefore)
+
+            # The same unit for one schedule, or a new unit for all, is fine.
+            rsk.deriveO2(toDerive="concentration", unit="µmol/l", schedules=labels[1])
+            # Same unit: the file's own spelling of the label is kept.
+            self.assertEqual([c.units for c in rsk.channels if c.longName == name], unitBefore)
+            rsk.deriveO2(toDerive="concentration", unit="ml/l")
+            self.assertEqual([c.units for c in rsk.channels if c.longName == name], ["ml/l"])
 
     def test_derivebuoyancy(self):
         # ----- Golden RSK tests -----
