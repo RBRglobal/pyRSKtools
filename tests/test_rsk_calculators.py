@@ -961,6 +961,21 @@ class TestCalculators(unittest.TestCase):
                     self.assertTrue(rsk.channelexists(channelName))
                     self.assertTrue(any(ch.longName == channelName for ch in rsk.channels))
 
+    def test_derivesoundspeed_leaves_sea_pressure_unchanged(self):
+        # Each algorithm converts sea pressure to its own unit internally; that
+        # conversion must work on a copy, never on the stored channel.
+        for alg in ["UNESCO", "DelGrosso", "Wilson"]:
+            with self.subTest(algorithm=alg):
+                with RSK(MATLAB_RSK.as_posix()) as rsk:
+                    rsk.readdata()
+                    rsk.deriveseapressure()
+                    rsk.derivesalinity()
+                    before = rsk.data[SeaPressure.longName].copy()
+
+                    rsk.derivesoundspeed(soundSpeedAlgorithm=alg)
+
+                    np.testing.assert_array_equal(rsk.data[SeaPressure.longName], before)
+
     def test_deriveA0A(self):
         with RSK(BPR_RSK.as_posix()) as rsk:
             rsk.readdata()

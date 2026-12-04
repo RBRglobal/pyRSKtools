@@ -1265,7 +1265,9 @@ def _deriveUnesco(S: npt.NDArray, T: npt.NDArray, SP: npt.NDArray) -> npt.NDArra
     for i in np.arange(2, -1, -1):
         x3 = x3 * T + c[3, i]
 
-    SP /= 10.0
+    # dbar -> bar. Rebind rather than divide in place: SP is the caller's
+    # stored sea pressure channel, which must not be modified.
+    SP = SP / 10.0
     cw = x0 + (x1 + (x2 + x3 * SP) * SP) * SP
     x0 = x1 = x2 = x3 = np.zeros(T.size)
 
