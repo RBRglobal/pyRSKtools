@@ -1286,6 +1286,23 @@ def trim(
     return list(trimmedIndices)
 
 
+def _thermalmasssamplingrate(samplingPeriod: float) -> float:
+    """Sampling rate in Hz for the thermal-mass filter.
+
+    Fast rates are whole Hz but stored as a period rounded to the ms
+    (6 Hz -> 167 ms), so a period that is a whole-Hz rate rounded to the ms
+    maps back to that rate. Any other period (e.g. 1.5 s, 2 s) is used as is:
+    rounding a slow rate to whole Hz would give 1 Hz or 0 Hz.
+    """
+    rate = 1.0 / samplingPeriod
+    # Round half up, as MATLAB's round() does for positive values, so both
+    # toolboxes pick the same rate when it falls exactly halfway (16 ms).
+    wholeHz = int(np.floor(rate + 0.5))
+    if wholeHz >= 1 and abs(1000.0 / wholeHz - samplingPeriod * 1000.0) <= 0.5 + 1e-9:
+        return float(wholeHz)
+    return rate
+
+
 def _correctTM(
     temperature: npt.NDArray, timestamp: npt.NDArray, a: float, b: float, gamma: float
 ) -> npt.NDArray:
@@ -1334,6 +1351,11 @@ def correctTM(
     temperature gradients. The heat transfer changes the water temperature and hence the measured conductivity.
     This effect will impact the derived salinity and density in the form of sharp spikes and even a bias under certain conditions.
 
+    The filter uses the nominal whole-Hz rate for standard fast sampling (a period stored as 167 ms is 6 Hz) and the
+    actual rate otherwise. It needs a sampling period shorter than 2/``beta`` seconds (20 s for ``beta`` = 0.1): at
+    2/``beta`` or slower its correction alternates in sign from sample to sample, so conductivity is left unchanged
+    and a warning is issued.
+
     Example:
 
     >>> rsk.correctTM(alpha=0.04, beta=0.1)
@@ -1360,7 +1382,18 @@ def correctTM(
     scheduleInfo = self.scheduleInfos[scheduleId - 1]
     scheduleMode = self.schedules[scheduleId - 1].mode if self.schedules[scheduleId - 1] else None
 
-    fs = np.round(1 / scheduleInfo.samplingperiod())
+    fs = _thermalmasssamplingrate(scheduleInfo.samplingperiod())
+    if 2 * fs <= beta:
+        # The discrete filter's pole, (2 fs - beta) / (2 fs + beta), is no
+        # longer positive: the correction would flip sign every sample.
+        warnings.warn(
+            f"correctTM: sampling period of {1 / fs:g} s is too slow for beta = {beta} s^-1 "
+            f"(needs less than {2 / beta:g} s); conductivity was not corrected.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return
+
     a = 4 * fs / 2 * alpha / beta * 1 / (1 + 4 * fs / 2 / beta)
     b = 1 - 2 * a / alpha
 
