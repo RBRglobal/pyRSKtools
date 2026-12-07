@@ -286,6 +286,9 @@ def alignchannel(
     owned = _ownedsamples(profileIndices)
 
     for i, indices in enumerate(profileIndices):
+        indices = np.asarray(indices, dtype=np.int64)
+        if indices.size == 0:
+            continue
         channelData = data[channel][indices]
 
         if lagunits == "seconds":
@@ -353,7 +356,7 @@ def alignchannel(
             # casts. Instead, write the shifted channel at the surviving
             # (original) indices and remember which rows to drop; a single
             # np.delete after the loop removes them all at once.
-            idx = np.asarray(indices, dtype=np.int64)
+            idx = indices
             trim = abs(sampleLag)
             if lags[i] > 0:
                 keptIndices = idx[trim:]
@@ -370,7 +373,7 @@ def alignchannel(
                 keptChan = channelShifted if lagunits == "samples" else channelShifted[:keep]
             data[channel][keptIndices[keptOwned]] = keptChan[keptOwned]
         else:
-            data[channel][np.asarray(indices, dtype=np.int64)[owned[i]]] = channelShifted[owned[i]]
+            data[channel][indices[owned[i]]] = channelShifted[owned[i]]
 
     # Union: now that every cast has been written at its original indices, drop
     # the accumulated mismatched rows in a single pass. np.delete returns a new

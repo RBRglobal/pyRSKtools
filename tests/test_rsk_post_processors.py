@@ -940,9 +940,7 @@ class TestCastTurningSample(unittest.TestCase):
             with self.subTest(action=action), RSK(MATLAB_RSK.as_posix()) as rsk:
                 rsk.readdata()
                 casts = [np.array(c) for c in rsk.getprofilesindicessortedbycast(direction="both")]
-                turning = [
-                    int(c[-1]) for k, c in enumerate(casts[:-1]) if casts[k + 1][0] == c[-1]
-                ]
+                turning = [int(c[-1]) for k, c in enumerate(casts[:-1]) if casts[k + 1][0] == c[-1]]
                 self.assertGreater(len(turning), 2)
                 rsk.data[name][turning] = rsk.data[name][[t - 1 for t in turning]]
 
@@ -1026,15 +1024,16 @@ class TestCastTurningSample(unittest.TestCase):
         with RSK(MATLAB_RSK.as_posix()) as rsk:
             rsk.readdata()
             cast = rsk.getprofilesindicessortedbycast(profiles=1, direction="down")[0]
-            with mock.patch.object(
-                RSK, "getprofilesindicessortedbycast", return_value=[[], cast]
-            ):
-                rsk.alignchannel(channel=name, lag=0, direction="down")
+            with mock.patch.object(RSK, "getprofilesindicessortedbycast", return_value=[[], cast]):
+                rsk.alignchannel(channel=name, lag=2, direction="down")
+                rsk.alignchannel(channel=name, lag=0.5, lagunits="seconds", direction="down")
                 rsk.correctTM(alpha=0.04, beta=0.1, direction="down")
                 rsk.smooth(channels=name, windowLength=5, direction="down")
                 rsk.correcttau(channel=name, tauResponse=2, direction="down")
                 rsk.despike(channels=name, direction="down")
                 rsk.correcthold(channels=name, direction="down")
+                # union deletes rows, so it runs last
+                rsk.alignchannel(channel=name, lag=2, shiftfill="union", direction="down")
 
 
 class TestCorrectedO2Channels(unittest.TestCase):
