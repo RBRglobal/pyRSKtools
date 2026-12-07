@@ -588,6 +588,13 @@ def deriveBPR(self: RSK, schedules: Union[str, Collection[str]] = "all") -> None
             )
 
 
+def _normaliseo2unit(unit: str) -> str:
+    """One spelling for an O2 concentration unit: lowercase, with the micro
+    sign for ASCII "u" and for the Greek mu (both are used in files and by
+    users), so "umol/L", "µmol/L" and "μmol/l" all become "µmol/l"."""
+    return unit.lower().replace("u", "µ").replace("\u03bc", "µ")
+
+
 def _deriveconcentration(
     self: RSK,
     unit: str,
@@ -595,8 +602,7 @@ def _deriveconcentration(
 ) -> None:
     validUnits = {"µmol/l", "ml/l", "mg/l"}
 
-    # Normalise the input: replace 'u' with 'µ' and convert to lowercase
-    unit = unit.lower().replace("u", "µ")
+    unit = _normaliseo2unit(unit)
 
     if unit not in validUnits:
         raise ValueError(
@@ -680,9 +686,9 @@ def _derivesaturation(
         raise ValueError(
             f'Channel required for calculation missing in RSK.channels: "{DissolvedO2Concentration.longName}"'
         )
-    # Normalise the unit case (e.g. the SI-standard "µmol/L" -> "µmol/l") so the
-    # unit match below is case-insensitive, matching _deriveconcentration.
-    unit = unit.lower()
+    # Match the channel's unit however it is spelled (case, u, µ or μ),
+    # the same way _deriveconcentration reads its unit argument.
+    unit = _normaliseo2unit(unit)
     schedule_list = self._resolve_schedules(schedules)
     channel_list = [Temperature.longName, Salinity.longName, DissolvedO2Concentration.longName]
 
@@ -753,6 +759,8 @@ def deriveO2(
 
     Derives dissolved O2 concentration from measured dissolved O2 saturation using R.F. Weiss (1970), or conversely,
     derives dissolved O2 saturation from measured dissolved O2 concentration using Garcia and Gordon (1992).
+    Units are read regardless of case, and micromoles may be written with "u", "µ" or "μ" (for example "umol/L"),
+    both in ``unit`` and in the unit of an existing concentration channel.
     The result is added to the corresponding :obj:`.RSK.dataArrays` field of the current RSK instance, and metadata in :obj:`.RSK.channels` is updated.
 
     Salinity dependency: this method requires a populated salinity channel. Salinity is never auto-derived, so if the

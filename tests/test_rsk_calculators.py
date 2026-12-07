@@ -1063,5 +1063,60 @@ class TestCalculators(unittest.TestCase):
             self.assertIn(SeaPressure.longName, rsk.data.dtype.names)
 
 
+
+class TestO2UnitSpellings(unittest.TestCase):
+    """O2 concentration units are written as umol/l, µmol/L (micro sign) or
+    μmol/L (Greek mu), in any case; all must be read as the same unit."""
+
+    SPELLINGS = ["µmol/l", "umol/l", "umol/L", "µmol/L", "\u03bcmol/L", "UMOL/L"]
+
+    def _rsk(self):
+        rsk = RSK(MATLAB_RSK.as_posix())
+        rsk.open()
+        rsk.readdata()
+        rsk.deriveseapressure()
+        rsk.derivesalinity()
+        return rsk
+
+    def test_saturation_reads_any_spelling_of_the_concentration_unit(self):
+        import dataclasses
+
+        name = DissolvedO2Concentration.longName
+        reference = None
+        for spelling in self.SPELLINGS:
+            with self.subTest(units=spelling):
+                rsk = self._rsk()
+                try:
+                    rsk.deriveO2(toDerive="concentration", unit="µmol/l")
+                    i = [k for k, c in enumerate(rsk.channels) if c.longName == name][0]
+                    rsk.channels[i] = dataclasses.replace(rsk.channels[i], units=spelling)
+
+                    rsk.deriveO2(toDerive="saturation")
+
+                    saturation = rsk.data[DissolvedO2Saturation.longName].copy()
+                finally:
+                    rsk.close()
+                self.assertTrue(np.isfinite(saturation).any())
+                if reference is None:
+                    reference = saturation
+                np.testing.assert_array_equal(saturation, reference)
+
+    def test_concentration_accepts_any_spelling_of_the_unit(self):
+        name = DissolvedO2Concentration.longName
+        reference = None
+        for spelling in self.SPELLINGS:
+            with self.subTest(unit=spelling):
+                rsk = self._rsk()
+                try:
+                    rsk.deriveO2(toDerive="concentration", unit=spelling)
+                    concentration = rsk.data[name].copy()
+                    units = [c.units for c in rsk.channels if c.longName == name]
+                finally:
+                    rsk.close()
+                self.assertEqual(units, ["µmol/l"])
+                if reference is None:
+                    reference = concentration
+                np.testing.assert_array_equal(concentration, reference)
+
 if __name__ == "__main__":
     unittest.main()
