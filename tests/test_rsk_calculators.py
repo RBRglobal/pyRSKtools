@@ -96,6 +96,36 @@ class TestCalculators(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rsk.derivesalinity(seawaterLibrary="Invalid")
 
+    def test_derivesalinity_is_nan_where_not_positive(self):
+        # Conductivity at the noise floor (instrument out of the water) has no
+        # meaningful salinity. Values chosen around where PSS-78 with the Hill
+        # extension crosses zero: at 0 degC, C = 0 gives exactly 0; at 15 degC,
+        # C = 0.001 mS/cm gives a negative value and C = 0.0015 a positive one.
+        cases = [  # (conductivity mS/cm, temperature degC, salinity is NaN)
+            (-0.001, 15.0, True),
+            (0.0, 0.0, True),
+            (0.001, 15.0, True),
+            (0.0015, 15.0, False),
+            (0.05, 15.0, False),
+            (40.0, 15.0, False),
+        ]
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            for k, (c, t, _) in enumerate(cases):
+                rsk.data[Conductivity.longName][k] = c
+                rsk.data[Temperature.longName][k] = t
+                rsk.data[SeaPressure.longName][k] = 0.0
+
+            rsk.derivesalinity()
+
+            salinity = rsk.data[Salinity.longName]
+            for k, (c, t, isNan) in enumerate(cases):
+                with self.subTest(conductivity=c, temperature=t):
+                    self.assertEqual(bool(np.isnan(salinity[k])), isNan)
+            finite = salinity[np.isfinite(salinity)]
+            self.assertTrue(np.all(finite > 0))
+
     def test_deriveseapressure(self):
         channel = SeaPressure
         channelName = channel.longName

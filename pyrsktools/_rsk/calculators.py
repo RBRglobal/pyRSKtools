@@ -107,6 +107,9 @@ def derivesalinity(
 
     If there is already a salinity channel present, this method replaces the values with a new calculation of salinity.
 
+    Salinity is NaN where it is not positive: conductivity at or near zero (e.g. the instrument is out of the water)
+    has no meaningful salinity, and NaN keeps those samples out of anything derived from salinity.
+
     Sea pressure dependency: if the sea pressure channel is absent, this method auto-derives it via
     :meth:`RSK.deriveseapressure` using the default atmospheric pressure (usually 10.1325 dbar) and emits a
     ``UserWarning``. If the sea pressure channel exists but is entirely NaN, a ``ValueError`` is raised instead of
@@ -144,6 +147,9 @@ def derivesalinity(
                 data[Temperature.longName],
                 data[SeaPressure.longName],
             )
+            # Conductivity at the sensor's noise floor gives a salinity at or
+            # below zero, which some GSW versions return as 0 instead of NaN.
+            salinity = np.where(salinity > 0, salinity, np.nan)
         else:
             raise ValueError(f"Invoked with unsupported seawater library: {seawaterLibrary}")
 
