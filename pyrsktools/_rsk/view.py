@@ -249,7 +249,7 @@ def plotdata(
     Args:
         channels (str | Collection[str], optional): longName of channel(s) to plot.
             Defaults to [] (plot all available channels).
-        profile (int, optional): profile number. Defaults to None (ignores profiles and plot as time series).
+        profile (int, optional): profile number, counted from 0. Defaults to None (ignores profiles and plot as time series).
         direction (str, optional): cast direction of either "up" or "down". Defaults to "down".
         showcast (bool, optional): show cast direction when set as true. It is recommended to show the cast
             direction patch for time series data only. This argument will not work when pressure and sea
@@ -391,7 +391,7 @@ def plotprofiles(
     Args:
         channels (str | Collection[str], optional): longName of channel(s) to plot.
             Defaults to [] (plot all available channels).
-        profiles (Union[int, Collection[int]], optional): profile sequence(s). Defaults to [] (all profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all profiles).
         direction (str, optional): cast direction: "up", "down", or "both". When choosing "both",
             downcasts are plotted with solid lines and upcasts are plotted with dashed lines.
             Defaults to "both".
@@ -594,7 +594,7 @@ def images(
     Args:
         channels (Union[str, Collection[str]], optional): longName of channel(s) to plot, can be multiple in
             a cell. Defaults to [] (all available channels).
-        profiles (Union[int, Collection[int]], optional): profile sequence(s). Defaults to [] (all profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all profiles).
         direction (str, optional): cast direction of either "up" or "down". Defaults to "down".
         reference (str, optional): Channel that will be plotted as y. Can be any channel. Defaults to "sea_pressure".
         showgap (bool, optional): Plotting with interpolated profiles onto a regular time grid, so that gaps
@@ -765,7 +765,7 @@ def plotTS(
     """Plot a TS diagram in terms of Practical Salinity and Conservative Temperature.
 
     Args:
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         isopycnal (Union[int, Collection[int]], optional): number of isopycnals to show on the plot, or
             a list containing desired isopycnals. Defaults to 5.

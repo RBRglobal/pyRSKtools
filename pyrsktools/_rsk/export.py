@@ -136,7 +136,7 @@ def RSK2CSV(
     Args:
         channels (Union[str, Collection[str]], optional): longName of channel(s) for output files,
             if no value is given it will output all channels. Defaults to [] (all available channels).
-        profiles (Union[int, Collection[int]], optional): profile number(s) for output files. If not specified, data will
+        profiles (Union[int, Collection[int]], optional): profile number(s) for output files, counted from 0. If not specified, data will
             not be exported in profiles. Specify [] for all profiles. Defaults to None.
         direction (str, optional): cast direction of either "up", "down", or "both" for output files. Defaults to "both".
         outputDir (str, optional): directory for output files. Defaults to "." (current working directory).

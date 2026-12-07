@@ -40,7 +40,7 @@ def calculateCTlag(
     Args:
         seapressureRange (Tuple[float, float], optional): limits of the sea_pressure range used to obtain the lag.
             Specify as a two-element tuple, [seapressureMin, seapressureMax]. Default is None ((0, max(seapressure))).
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles)
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles)
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         windowLength (int, optional): length of the filter window used for the reference salinity. Defaults to 21.
         schedule (str, optional): label of the schedule to use.
@@ -170,7 +170,7 @@ def alignchannel(
         channel (str): longName of the channel to align (e.g. temperature)
         lag (Union[float, Collection[float]]): lag to apply to the channel, negative lag shifts the channel backwards in time (earlier),
             while a positive lag shifts the channel forward in time (later)
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles)
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles)
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         shiftfill (str, optional): shift fill treatment of "zeroorderhold", "union", "nan", or "mirror". Defaults to "zeroorderhold".
         lagunits (str, optional): lag units, either "samples" or "seconds". Defaults to "samples".
@@ -464,7 +464,7 @@ def binaverage(
     """Average the profile data by a quantized reference channel.
 
     Args:
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles)
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles)
         direction (str, optional): cast direction of either "up" or "down". Defaults to "down".
         binBy (str, optional): reference channel that determines the samples in each bin, can be ``timestamp`` or any channel. Defaults to "sea_pressure".
         binSize (Union[float, Collection[float]], optional): size of bins in each regime. Defaults to 1.0,
@@ -695,7 +695,7 @@ def correcthold(
     Args:
         channels (Union[str, Collection[str]], optional): longname of channel to correct the zero-order hold (e.g., temperature, salinity, etc).
             Defaults to [] (all available channels).
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         action (str, optional): action to perform on a hold point. Given "nan", hold points are replaced with NaN.
             Another option is "interp", whereby hold points are replaced with values calculated by linearly
@@ -838,7 +838,7 @@ def despike(
 
     Args:
         channels (str): longname of channel to despike (e.g., temperature, or salinity, etc).
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         threshold (int, optional): amount of standard deviations to use for the spike criterion. Defaults to 2.
         windowLength (int, optional): total size of the filter window. Must be odd. Defaults to 3.
@@ -946,7 +946,7 @@ def smooth(
         channels (Union[str, Collection[str]]): longname of channel to filter. Can be a single channel,
             or a list of multiple channels.
         filter (str, optional): the weighting function, "boxcar", "triangle", or "median". Defaults to "boxcar".
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         windowLength (int, optional): the total size of the filter window. Must be odd. Defaults to 3.
         schedule (str, optional): label of the schedule this function should work on. Defaults to
@@ -1046,7 +1046,7 @@ def removeloops(
     """Remove data with a profiling rate less than a threshold and with reversed pressure (loops).
 
     Args:
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         threshold (float, optional): minimum speed at which the profile must be taken. Defaults to 0.25 m/s.
         schedule (str, optional): label of the schedule this function should work on. Defaults to
@@ -1177,7 +1177,7 @@ def trim(
             will be trimmed. If "reference" is "time", then each range element must be a NumPy datetime64 object.
         channels (Union[str, Collection[str]]): apply the flag to specified channels. When action is set to
             ``remove``, specifying channel will not work. Defaults to [] (all available channels).
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         action (str, optional): action to apply to the flagged values.
             Can be "nan", "remove", or "interp". Defaults to "nan".
@@ -1323,7 +1323,7 @@ def correctTM(
         alpha (float):  volume-weighted magnitude of the initial fluid thermal anomaly.
         beta (float): inverse relaxation time of the adjustment.
         gamma (float, optional):  temperature coefficient of conductivity (dC/dT). Defaults to 1.0.
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         schedule (str, optional): label of the schedule this function should work on. Defaults to
             "default", which selects the schedule with the most non-NaN conductivity data, then
@@ -1421,7 +1421,7 @@ def correcttau(
         channel (str): longName of channel to apply tau correction (e.g., "Temperature", "Dissolved O2").
         tauResponse (int): sensor time constant of the channel in seconds.
         tauSmooth (int, optional): smoothing time scale in seconds. Defaults to 0.
-        profiles (Union[int, Collection[int]], optional): profile number(s). Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s), counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         schedule (str, optional): label of the schedule this function should work on. Defaults to
             "default", which selects the schedule with the most non-NaN conductivity data, then
@@ -1526,7 +1526,7 @@ def generate2D(
 
     Args:
         channels (Union[str, Collection[str]], optional): longName of channel(s) to generate data. Defaults to [] (all available channels).
-        profiles (Union[int, Collection[int]] , optional): profile numbers to use. Defaults to [] (all available profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s) to use, counted from 0. Defaults to [] (all available profiles).
         direction (str, optional): cast direction of either "up" or "down". Defaults to "down".
         reference (str, optional): channel that will be used as y dimension. Defaults to "sea_pressure".
         schedule (str, optional): label of the schedule this function should work on. Defaults to

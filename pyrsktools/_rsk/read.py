@@ -580,7 +580,7 @@ def getprofilesindices(
     """Get a list of indices for each profile or cast direction used to index into :obj:`RSK.data`.
 
     Args:
-        profiles (Union[int, Collection[int]], optional): profile number(s) to select. Defaults to [] (all profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s) to select, counted from 0. Defaults to [] (all profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         schedule (str, optional): which schedule to use. Defaults to "default", which selects the
             schedule with the most non-NaN conductivity data, then temperature, and falls back to
@@ -591,13 +591,14 @@ def getprofilesindices(
         itself which may be used to index into :obj:`RSK.data`.
 
     This method quickly computes a list (of lists) of indices into :obj:`RSK.data` for each profile/cast
-    using the metadata in :obj:`RSK.regions`.
+    using the metadata in :obj:`RSK.regions`. Profiles are numbered from 0 in time order, so ``profiles=0`` is the
+    first profile (mRSKtools numbers them from 1).
 
     Example:
 
     >>> profileIndices = rsk.getprofilesindices()
     ... upcastIndices = rsk.getprofilesindices(direction="up")
-    ... firstDowncastIndices = rsk.getprofilesindices(profiles=1, direction="down")
+    ... firstDowncastIndices = rsk.getprofilesindices(profiles=0, direction="down")
     ... # To get indices for a specific schedule
     ... profileIndices = rsk.getprofilesindices(schedule="s.CTD")
     """
@@ -770,7 +771,7 @@ def getprofilesindicessortedbycast(
     """Get a list of indices for each cast direction used to index into :obj:`RSK.data`.
 
     Args:
-        profiles (Union[int, Collection[int]], optional): profile number(s) to select. Defaults to [] (all profiles).
+        profiles (Union[int, Collection[int]], optional): profile number(s) to select, counted from 0. Defaults to [] (all profiles).
         direction (str, optional): cast direction of either "up", "down", or "both". Defaults to "both".
         schedule (str, optional): which schedule to use. Defaults to "default", which selects the
             schedule with the most non-NaN conductivity data, then temperature, and falls back to

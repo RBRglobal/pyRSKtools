@@ -50,7 +50,7 @@ def getprofilesorerror(
     """Get profile regions.
 
     Args:
-        profiles (Union[int, Collection[int]], optional): the profile(s) to select. Defaults to [] (all profiles).
+        profiles (Union[int, Collection[int]], optional): the profile number(s) to select, counted from 0. Defaults to [] (all profiles).
 
     Returns:
         List[Tuple[RegionCast, RegionCast, RegionProfile]]: tuple of (RegionCast,  RegionCast, RegionProfile)
