@@ -919,9 +919,7 @@ class TestPostProcessors(unittest.TestCase):
             rsk.derivedepth()
             rsk.derivevelocity()
             cast = rsk.getprofilesindicessortedbycast(profiles=1, direction="down")[0]
-            with mock.patch.object(
-                RSK, "getprofilesindicessortedbycast", return_value=[[], cast]
-            ):
+            with mock.patch.object(RSK, "getprofilesindicessortedbycast", return_value=[[], cast]):
                 flagged = rsk.removeloops(direction="down", threshold=0.1)
 
             self.assertGreater(len(flagged), 0)
