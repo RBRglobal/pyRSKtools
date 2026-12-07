@@ -1063,7 +1063,6 @@ class TestCalculators(unittest.TestCase):
             self.assertIn(SeaPressure.longName, rsk.data.dtype.names)
 
 
-
 class TestO2UnitSpellings(unittest.TestCase):
     """O2 concentration units are written as umol/l, µmol/L (micro sign) or
     μmol/L (Greek mu), in any case; all must be read as the same unit."""
@@ -1117,6 +1116,7 @@ class TestO2UnitSpellings(unittest.TestCase):
                 if reference is None:
                     reference = concentration
                 np.testing.assert_array_equal(concentration, reference)
+
 
 if __name__ == "__main__":
     unittest.main()
