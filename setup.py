@@ -50,6 +50,6 @@ setup(
     project_urls={
         "Bug Reports": "https://rbr-global.com/support/",
         "Wiki": "https://docs.rbr-global.com/pyrsktools",
-        "Source": "https://bitbucket.org/rbr/pyrsktools",
+        "Source": "https://github.com/RBRglobal/pyRSKtools",
     },
 )

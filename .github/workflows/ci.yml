@@ -1,0 +1,173 @@
+# Format, type and unit-test checks for every pull request and for every push to
+# master and develop. Pushes to develop also seed the fixture cache that pull
+# requests into develop restore (a PR can read caches from its base branch).
+#
+# Each check runs inside the same python:<version> Docker image the checks have
+# always used, so results (notably the byte-exact golden tests on 3.8) do not
+# depend on the GitHub runner's own Python builds.
+name: CI
+
+on:
+    push:
+        branches: [master, develop]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    format-check:
+        name: Format check
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        container: python:3.8.20
+        steps:
+            - uses: actions/checkout@v7
+            - run: pip install black==22.10.0
+            - run: make format-check
+
+    type-check:
+        name: Type check
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        # Pinned to 3.8 on purpose: mypy.ini loads numpy's typing plugin, so the
+        # result depends on the installed numpy. `pip install .` resolves numpy
+        # 1.24.4 here, which is the version the type-check is maintained against.
+        container: python:3.8.20
+        steps:
+            - uses: actions/checkout@v7
+            - run: pip install .
+            - run: pip install mypy==0.982
+            - run: make type-check
+
+    # The .rsk fixtures (about 2.2 GB) live in the private Bitbucket repo
+    # rbr/rsk-files. They are downloaded at most once per rsk-files commit and
+    # shared with the test jobs through the Actions cache, keyed by that commit.
+    fixtures:
+        name: Test fixtures
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        outputs:
+            key: ${{ steps.final.outputs.key }}
+        steps:
+            # RSK_FILES_SSH_KEY is the private half of a read-only access key on
+            # rbr/rsk-files. The host key is pinned (Bitbucket's published ED25519
+            # key) rather than fetched at run time.
+            - name: Configure read access to rsk-files
+              env:
+                  RSK_FILES_SSH_KEY: ${{ secrets.RSK_FILES_SSH_KEY }}
+              run: |
+                  if [ -z "$RSK_FILES_SSH_KEY" ]; then
+                      echo "::error::Secret RSK_FILES_SSH_KEY is not available; cannot fetch test fixtures."
+                      exit 1
+                  fi
+                  d="$RUNNER_TEMP/rsk-files-ssh"
+                  mkdir -p "$d" && chmod 700 "$d"
+                  printf '%s\n' "$RSK_FILES_SSH_KEY" > "$d/key" && chmod 600 "$d/key"
+                  cat > "$d/known_hosts" <<'EOF'
+                  bitbucket.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO
+                  ssh.bitbucket.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO
+                  EOF
+                  cat > "$d/config" <<EOF
+                  Host bitbucket.org
+                      HostName ssh.bitbucket.org
+                      User git
+                      IdentityFile $d/key
+                      IdentitiesOnly yes
+                      UserKnownHostsFile $d/known_hosts
+                      StrictHostKeyChecking yes
+                  EOF
+                  echo "GIT_SSH_COMMAND=ssh -F $d/config" >> "$GITHUB_ENV"
+
+            - name: Resolve rsk-files commit
+              id: remote
+              run: |
+                  sha=$(git ls-remote git@bitbucket.org:rbr/rsk-files.git refs/heads/master | cut -f1)
+                  test -n "$sha"
+                  echo "key=rsk-fixtures-$sha" >> "$GITHUB_OUTPUT"
+
+            - name: Look up cached fixtures
+              id: lookup
+              uses: actions/cache/restore@v6
+              with:
+                  path: tests/rsks/rsktools
+                  key: ${{ steps.remote.outputs.key }}
+                  lookup-only: true
+
+            # Shallow, blob-less, sparse clone of only rsktools/, then a single
+            # batched LFS download of just those files.
+            - name: Download fixtures
+              id: download
+              if: steps.lookup.outputs.cache-hit != 'true'
+              run: |
+                  src="$RUNNER_TEMP/rsk-files"
+                  git clone --depth 1 --filter=blob:none --no-checkout git@bitbucket.org:rbr/rsk-files.git "$src"
+                  git -C "$src" sparse-checkout set rsktools
+                  GIT_LFS_SKIP_SMUDGE=1 git -C "$src" checkout -q master
+                  git -C "$src" lfs pull --include "rsktools/**"
+                  mkdir -p tests/rsks
+                  mv "$src/rsktools" tests/rsks/rsktools
+                  du -sh tests/rsks/rsktools
+                  echo "key=rsk-fixtures-$(git -C "$src" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+            - name: Cache fixtures
+              if: steps.lookup.outputs.cache-hit != 'true'
+              uses: actions/cache/save@v6
+              with:
+                  path: tests/rsks/rsktools
+                  key: ${{ steps.download.outputs.key }}
+
+            - name: Report cache key
+              id: final
+              run: echo "key=${{ steps.download.outputs.key || steps.remote.outputs.key }}" >> "$GITHUB_OUTPUT"
+
+    # setup.py pins numpy<2 on Python 3.8/3.9 and numpy>=2 on 3.10+, so this
+    # matrix exercises both numpy lines. The 3.8 job additionally pins the
+    # golden-generating numpy/scipy so the byte-exact golden tests
+    # (test_routines_golden.py) run deterministically there; on every other
+    # image they skip (version mismatch) by design.
+    unit-test:
+        name: Unit test ${{ matrix.python }}
+        needs: fixtures
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        container: ${{ matrix.image }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { python: "3.8", image: "python:3.8.20", golden: true }
+                    - { python: "3.9", image: "python:3.9.20" }
+                    - { python: "3.10", image: "python:3.10.15" }
+                    - { python: "3.11", image: "python:3.11.10" }
+                    - { python: "3.12", image: "python:3.12.7" }
+                    # 3.13 / 3.14 track the latest patch of each minor; pin to a
+                    # specific patch (e.g. python:3.13.1) for reproducibility.
+                    - { python: "3.13", image: "python:3.13" }
+                    - { python: "3.14", image: "python:3.14" }
+        steps:
+            - uses: actions/checkout@v7
+
+            # The cache entry was written with zstd on the runner host; the
+            # container needs zstd too, or the cache version differs and the
+            # restore misses.
+            - name: Install zstd
+              run: apt-get update -y && apt-get install -y zstd
+
+            - name: Restore fixtures
+              uses: actions/cache/restore@v6
+              with:
+                  path: tests/rsks/rsktools
+                  key: ${{ needs.fixtures.outputs.key }}
+                  fail-on-cache-miss: true
+
+            - run: pip install .
+            - if: ${{ matrix.golden }}
+              run: pip install 'scipy==1.10.1' 'numpy==1.22.3'
+            - run: python --version
+            - run: make unittest

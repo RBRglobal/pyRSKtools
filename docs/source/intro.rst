@@ -26,4 +26,4 @@ To learn how to install pyRSKtools, please click `installation`_. You may then w
 .. _installation: installation.html
 .. _getting started: guides/getting-started-guide.html
 .. _API overview: api-overview.html
-.. _"sample.rsk": https://bitbucket.org/rbr/pyrsktools/raw/master/sample.rsk
+.. _"sample.rsk": https://github.com/RBRglobal/pyRSKtools/raw/master/sample.rsk

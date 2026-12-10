@@ -7,7 +7,7 @@ the development/improvement of pyRSKtools. If you are only looking
 to use pyRSKtools as a library, please see the standard `installation instructions`_.
 
 Development of pyRSKtools requires the use of `Git <https://git-scm.com/>`_ for source code version control.
-The official remote public repository for pyRSKtools is hosted on Bitbucket at `<https://bitbucket.org/rbr/pyrsktools>`_.
+The official remote public repository for pyRSKtools is hosted on GitHub at `<https://github.com/RBRglobal/pyRSKtools>`_.
 
 Setting up a development environment
 ==============================================
@@ -18,13 +18,13 @@ The steps below outline how to set up a basic development environment from a UNI
 
 .. code-block:: bash
 
-    git clone https://bitbucket.org/rbr/pyrsktools.git
+    git clone https://github.com/RBRglobal/pyRSKtools.git
 
 2. Setting up a virtual environment:
 
 .. code-block:: bash
 
-    cd pyrsktools
+    cd pyRSKtools
     python -m venv env
     source env/bin/activate
 
@@ -43,7 +43,7 @@ Style guidelines
 
 pyRSKtools uses `Black <https://black.readthedocs.io>`_ and `mypy <http://mypy-lang.org/>`_ to ensure
 code remains consistent in style and type hinting. Style and type hinting are enforced
-over code pushed to Bitbucket (see `bitbucket-pipelines.yml`_). It is highly recommended you run these tools
+over code pushed to GitHub (see the `CI workflow`_). It is highly recommended you run these tools
 against any changes you make before pushing them.
 
 If you have already setup your `development environment`_, you may:
@@ -124,7 +124,7 @@ on port ``8000``. Type `<http://0.0.0.0:8000>`_ in your browser to access it.
 .. TODO
 
 .. _installation instructions: installation.html
-.. _bitbucket-pipelines.yml: https://bitbucket.org/rbr/pyrsktools/src/master/bitbucket-pipelines.yml
+.. _CI workflow: https://github.com/RBRglobal/pyRSKtools/blob/master/.github/workflows/ci.yml
 .. _development environment: #setting-up-a-development-environment
 .. _unittest: https://docs.python.org/3/library/unittest.html
 .. _Sphinx: https://www.sphinx-doc.org

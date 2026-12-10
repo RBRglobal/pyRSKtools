@@ -412,5 +412,5 @@ It also contains methods to export the data to CSV files.
 .. _API documentation: ../api-overview.html
 .. _post-processing guide: post-processing-guide.html
 .. _matplotlib: https://matplotlib.org/
-.. _"sample.rsk": https://bitbucket.org/rbr/pyrsktools/raw/master/sample.rsk
-.. _"sample_multi_schedule.rsk": https://bitbucket.org/rbr/pyrsktools/raw/master/sample_multi_schedule.rsk
+.. _"sample.rsk": https://github.com/RBRglobal/pyRSKtools/raw/master/sample.rsk
+.. _"sample_multi_schedule.rsk": https://github.com/RBRglobal/pyRSKtools/raw/master/sample_multi_schedule.rsk
