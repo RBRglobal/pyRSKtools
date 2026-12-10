@@ -20,7 +20,7 @@ Download and install the current stable version of pyRSKtools with `pip`_:
 
 After pyRSKtools has been installed, you may refer to the `getting started`_ guide or `API reference`_ for usage information.
 
-For development and previous versions, browse the `Bitbucket repository`_.
+For development and previous versions, browse the `GitHub repository`_.
 For information on how to clone, install, and edit the source code directly, please see the `contributors guide`_.
 
 
@@ -30,7 +30,7 @@ For information on how to clone, install, and edit the source code directly, ple
 .. _RBR website: https://rbr-global.com/products/software
 .. _getting started: guides/getting-started-guide.html
 .. _API reference: api-overview.html
-.. _Bitbucket repository: https://bitbucket.org/rbr/pyrsktools
+.. _GitHub repository: https://github.com/RBRglobal/pyRSKtools
 .. _contributors guide: contributing.html
 .. _Microsoft Build Tools: https://visualstudio.microsoft.com/visual-cpp-build-tools/
 .. _Xcode: https://developer.apple.com/xcode/

@@ -35,7 +35,7 @@ from pyrsktools import routines
 # versions; the median_filter / interpolation output is bit-reproducible only on
 # the versions it was generated with, so the byte-exact comparisons below are
 # pinned to them and skip elsewhere (CI pins the 3.8 unit-test step to match —
-# see bitbucket-pipelines.yml). Bump these and regenerate the fixtures together.
+# see .github/workflows/ci.yml). Bump these and regenerate the fixtures together.
 GOLDEN_SCIPY = "1.10.1"
 GOLDEN_NUMPY = "1.22.3"
 _VERSIONS_MATCH = scipy.__version__ == GOLDEN_SCIPY and np.__version__ == GOLDEN_NUMPY

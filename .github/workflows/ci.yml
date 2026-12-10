@@ -1,0 +1,115 @@
+# Every push to master and every pull request runs the whole matrix in parallel.
+#
+# Each job runs inside the same python:<version> Docker image the checks have
+# always used, so results (notably the byte-exact golden tests on 3.8) do not
+# depend on the GitHub runner's own Python builds.
+name: CI
+
+on:
+    push:
+        branches: [master]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    format-check:
+        name: Format check
+        runs-on: ubuntu-latest
+        container: python:3.8.20
+        steps:
+            - uses: actions/checkout@v7
+            - run: pip install black==22.10.0
+            - run: make format-check
+
+    type-check:
+        name: Type check
+        runs-on: ubuntu-latest
+        # Pinned to 3.8 on purpose: mypy.ini loads numpy's typing plugin, so the
+        # result depends on the installed numpy. `pip install .` resolves numpy
+        # 1.24.4 here, which is the version the type-check is maintained against.
+        container: python:3.8.20
+        steps:
+            - uses: actions/checkout@v7
+            - run: pip install .
+            - run: pip install mypy==0.982
+            - run: make type-check
+
+    # setup.py pins numpy<2 on Python 3.8/3.9 and numpy>=2 on 3.10+, so this
+    # matrix exercises both numpy lines. The 3.8 job additionally pins the
+    # golden-generating numpy/scipy so the byte-exact golden tests
+    # (test_routines_golden.py) run deterministically there; on every other
+    # image they skip (version mismatch) by design.
+    unit-test:
+        name: Unit test ${{ matrix.python }}
+        runs-on: ubuntu-latest
+        container: ${{ matrix.image }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { python: "3.8", image: "python:3.8.20", golden: true }
+                    - { python: "3.9", image: "python:3.9.20" }
+                    - { python: "3.10", image: "python:3.10.15" }
+                    - { python: "3.11", image: "python:3.11.10" }
+                    - { python: "3.12", image: "python:3.12.7" }
+                    # 3.13 / 3.14 track the latest patch of each minor; pin to a
+                    # specific patch (e.g. python:3.13.1) for reproducibility.
+                    - { python: "3.13", image: "python:3.13" }
+                    - { python: "3.14", image: "python:3.14" }
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Install git-lfs
+              run: apt-get update -y && apt-get install -y git-lfs openssh-client
+
+            # The .rsk fixtures live in the private Bitbucket repo rbr/rsk-files,
+            # which `make test` pulls over SSH. RSK_FILES_SSH_KEY is the private
+            # half of a read-only access key on that repo. The host key is pinned
+            # (Bitbucket's published ED25519 key) rather than fetched at run time.
+            # ssh reads ~/.ssh from the passwd home, not $HOME, so everything is
+            # passed explicitly through GIT_SSH_COMMAND.
+            - name: Configure read access to rsk-files
+              env:
+                  RSK_FILES_SSH_KEY: ${{ secrets.RSK_FILES_SSH_KEY }}
+              run: |
+                  if [ -z "$RSK_FILES_SSH_KEY" ]; then
+                      echo "::error::Secret RSK_FILES_SSH_KEY is not available; cannot fetch test fixtures."
+                      exit 1
+                  fi
+                  d=/tmp/rsk-files-ssh
+                  mkdir -p "$d" && chmod 700 "$d"
+                  printf '%s\n' "$RSK_FILES_SSH_KEY" > "$d/key" && chmod 600 "$d/key"
+                  cat > "$d/known_hosts" <<'EOF'
+                  bitbucket.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO
+                  ssh.bitbucket.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO
+                  EOF
+                  cat > "$d/config" <<EOF
+                  Host bitbucket.org
+                      HostName ssh.bitbucket.org
+                      User git
+                      IdentityFile $d/key
+                      IdentitiesOnly yes
+                      UserKnownHostsFile $d/known_hosts
+                      StrictHostKeyChecking yes
+                  EOF
+                  echo "GIT_SSH_COMMAND=ssh -F $d/config" >> "$GITHUB_ENV"
+
+            - name: Restore fixture cache
+              uses: actions/cache@v6
+              with:
+                  path: tests/rsks
+                  key: rsks-${{ github.run_id }}
+                  restore-keys: rsks-
+
+            - run: pip install .
+            - if: ${{ matrix.golden }}
+              run: pip install 'scipy==1.10.1' 'numpy==1.22.3'
+            - run: python --version
+            - run: make test
