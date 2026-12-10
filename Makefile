@@ -1,4 +1,4 @@
-.PHONY: build upload test check clean
+.PHONY: build upload test fixtures unittest check clean
 	
 install:
 	python3 -m pip install .
@@ -12,7 +12,12 @@ build:
 upload: clean build
 	twine upload dist/*
 
-test:
+# `make test` fetches the fixtures, then runs the suite. CI fetches the fixtures
+# once in a separate job and calls `make unittest` directly.
+test: fixtures
+	$(MAKE) unittest
+
+fixtures:
     # Create rsks directory (if it doesn't exist)
 	mkdir -p tests/rsks
     # Do a few steps in in the test/rsks directory:
@@ -28,7 +33,8 @@ test:
     ; git config core.sparseCheckout true \
     ; echo "rsktools" > .git/info/sparse-checkout \
     ; git pull origin master
-    # Run tests
+
+unittest:
 	python3 -m unittest discover tests
 
 format-check: 
