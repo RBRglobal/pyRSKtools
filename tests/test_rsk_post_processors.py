@@ -33,6 +33,7 @@ from common import (
     readMatlabProfileDataWithNaN,
 )
 from datetime import datetime, timedelta
+import dataclasses
 
 
 class TestPostProcessors(unittest.TestCase):
@@ -433,6 +434,65 @@ class TestPostProcessors(unittest.TestCase):
             with RSK(f.as_posix()) as rsk:
                 rsk.readdata()
                 rsk.correctTM(alpha=0.04, beta=0.1)
+
+    def test_correctTM_uses_actual_sampling_rate(self):
+        # Lueck & Picklo (1990) recursive filter, written out independently:
+        # a = 4 fn alpha / beta / (1 + 4 fn / beta), b = 1 - 2 a / alpha, with
+        # fn the Nyquist frequency. Fast rates are whole Hz stored as a period
+        # rounded to the ms (6 Hz -> 167 ms); slow periods are exact.
+        alpha, beta, gamma = 0.04, 0.1, 1.0
+        cases = [(63, 16.0), (167, 6.0), (1500, 1 / 1.5), (2000, 0.5), (3000, 1 / 3), (10000, 0.1)]
+        for periodMs, fs in cases:
+            with self.subTest(samplingPeriodMs=periodMs):
+                with RSK(MATLAB_RSK.as_posix()) as rsk:
+                    rsk.readdata()
+                    scheduleId = rsk._resolve_schedule("default")
+                    info = rsk.scheduleInfos[scheduleId - 1]
+                    rsk.scheduleInfos[scheduleId - 1] = dataclasses.replace(
+                        info, samplingPeriod=periodMs
+                    )
+                    cast = np.array(rsk.getprofilesindices(profiles=1, direction="down")[0])
+                    temperature = rsk.data[Temperature.longName][cast].astype(float)
+                    before = rsk.data[Conductivity.longName][cast].copy()
+
+                    rsk.correctTM(alpha=alpha, beta=beta, gamma=gamma, profiles=1, direction="down")
+
+                    fn = fs / 2
+                    a = 4 * fn * alpha / beta / (1 + 4 * fn / beta)
+                    b = 1 - 2 * a / alpha
+                    expected = np.zeros(cast.size)
+                    for i in range(1, cast.size):
+                        expected[i] = -b * expected[i - 1] + gamma * a * (
+                            temperature[i] - temperature[i - 1]
+                        )
+                    applied = rsk.data[Conductivity.longName][cast] - before
+                    self.assertTrue(np.all(np.isfinite(temperature)))
+                    self.assertGreater(np.max(np.abs(expected)), 0.0)
+                    # The cast's last sample is shared with the next cast;
+                    # compare the samples this cast owns outright.
+                    np.testing.assert_allclose(applied[:-1], expected[:-1], rtol=1e-9, atol=1e-12)
+
+    def test_correctTM_too_slow_sampling_is_skipped_with_warning(self):
+        # At a period of 2/beta or more the filter's pole is no longer
+        # positive and its correction flips sign every sample.
+        beta = 0.1
+        for periodMs in (20000, 60000):
+            with self.subTest(samplingPeriodMs=periodMs):
+                with RSK(MATLAB_RSK.as_posix()) as rsk:
+                    rsk.readdata()
+                    scheduleId = rsk._resolve_schedule("default")
+                    info = rsk.scheduleInfos[scheduleId - 1]
+                    rsk.scheduleInfos[scheduleId - 1] = dataclasses.replace(
+                        info, samplingPeriod=periodMs
+                    )
+                    before = rsk.data[Conductivity.longName].copy()
+                    logSize = len(rsk.logs)
+
+                    with self.assertWarns(UserWarning):
+                        rsk.correctTM(alpha=0.04, beta=beta)
+
+                    np.testing.assert_array_equal(rsk.data[Conductivity.longName], before)
+                    self.assertEqual(len(rsk.logs), logSize)
 
     def test_correcttau(self):
         # ----- Matlab RSK tests -----
