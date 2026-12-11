@@ -2,6 +2,7 @@
 # Standard/external imports
 from __future__ import annotations
 from typing import *
+import dataclasses
 import numpy as np
 import numpy.ma as ma
 import numpy.typing as npt
@@ -609,6 +610,29 @@ def _deriveconcentration(
     schedule_list = self._resolve_schedules(schedules)
     channel_list = [Temperature.longName, Salinity.longName, DissolvedO2Saturation.longName]
 
+    # The channel has one unit for every schedule. Changing it while leaving
+    # other schedules' values in the old unit would mislabel those values.
+    conName = "dissolved_o2_concentration"
+    existing = next((ch for ch in self.channels if ch.longName == conName), None)
+    existingUnit = "" if existing is None else (existing.units or "")
+    # Compare in one spelling: ASCII "u" and the Greek mu both stand for the micro sign.
+    existingUnit = existingUnit.lower().replace("u", "µ").replace("\u03bc", "µ")
+    unitChanges = existing is not None and existingUnit != unit
+    if unitChanges:
+        stale = [
+            scheduleId
+            for scheduleId, data in enumerate(self.dataArrays, start=1)
+            if scheduleId not in schedule_list
+            and data is not None
+            and conName in (data.dtype.names or ())
+            and np.any(np.isfinite(data[conName]))
+        ]
+        if stale:
+            raise ValueError(
+                f"O2 concentration is already in {existing.units} for schedules not selected here. "
+                f"Derive it in {unit} for all schedules, or keep {existing.units}."
+            )
+
     # Fetch the required data for each schedule
     if self.scheduleNumber > 1:
         dataref = self.getrefdataset(channel_list)
@@ -661,6 +685,13 @@ def _deriveconcentration(
 
     # assign nan to schedules not calculated for
     self.appendnanchannel(channel, schedule_list)
+
+    # appendchannel only overwrites the values of an existing channel, so
+    # relabel it: its data is now in the unit just derived.
+    for i, ch in enumerate(self.channels):
+        if ch.longName == channel.longName and unitChanges:
+            plainText = None if ch.unitsPlainText is None else unit.replace("µ", "u")
+            self.channels[i] = dataclasses.replace(ch, units=unit, unitsPlainText=plainText)
 
 
 def _derivesaturation(
@@ -746,7 +777,9 @@ def deriveO2(
     Args:
         toDerive (str, optional):  O2 variable to derive, should only be "saturation" or "concentration". Defaults to "concentration".
         unit (str, optional): unit of derived O2 concentration, valid inputs include "µmol/l", "ml/l", or "mg/l". Defaults to "µmol/l".
-            Only effective when toDerive is concentration.
+            Only effective when toDerive is concentration. The concentration channel has one unit for all schedules, so
+            changing its unit while schedules not selected still hold concentration values raises a ``ValueError``;
+            derive for all schedules instead.
         schedules (Union[str, Collection[str]], optional): which schedule(s) this function should work on, specified by label.
             "all" means it will process each schedule at each timestamp using the last available data across all schedules available.
             Defaults to "all", which means every available schedule. Possible inputs can be "wave", ["wave", "continuous"], etc.
