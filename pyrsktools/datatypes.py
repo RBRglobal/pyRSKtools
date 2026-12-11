@@ -81,7 +81,7 @@ class Image:
         y (npt.NDArray): Y axis list.
         channelNames (List[str]): Channel names for the generated data.
         channelUnits (List[str]): Units associated with each channel.
-        profiles (Union[int, Collection[int]]): Profile number(s) for data that are generated.
+        profiles (Union[int, Collection[int]]): Profile number(s) for data that are generated, counted from 0.
         direction (str): Direction for data that are generated ('up' or 'down').
         data (npt.NDArray): Data matrix with dimension in x, y and number of channels.
         reference (str): Reference channel name.
