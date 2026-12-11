@@ -8,6 +8,7 @@ import profile
 from re import I
 from statistics import median
 import unittest
+from unittest import mock
 import numpy as np
 
 # Module imports
@@ -866,6 +867,63 @@ class TestPostProcessors(unittest.TestCase):
                 rsk.derivedepth()
                 rsk.derivevelocity()
                 _ = rsk.removeloops(threshold=0.1)
+
+    def test_removeloops_keeps_pressure_and_depth(self):
+        # Pressure, sea pressure and depth describe where the sample was taken;
+        # removeloops must flag every other channel but leave these three alone.
+        kept = [Pressure.longName, SeaPressure.longName, Depth.longName]
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.derivedepth()
+            rsk.derivevelocity()
+            before = {name: rsk.data[name].copy() for name in kept}
+
+            flagged = rsk.removeloops(threshold=0.1)
+
+            self.assertGreater(len(flagged), 0)
+            for name in kept:
+                with self.subTest(channel=name):
+                    np.testing.assert_array_equal(rsk.data[name], before[name])
+            self.assertTrue(np.all(np.isnan(rsk.data[Conductivity.longName][flagged])))
+
+    def test_removeloops_cast_with_one_flagged_sample(self):
+        # Make two downcasts that each have exactly one slow sample: depth
+        # increases steadily (no reversal) and velocity is above threshold
+        # everywhere except one sample per cast.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.derivedepth()
+            rsk.derivevelocity()
+            casts = rsk.getprofilesindices(profiles=[1, 2], direction="down")
+            expected = []
+            for indices in casts:
+                indices = np.array(indices)
+                rsk.data[Depth.longName][indices] = np.arange(indices.size, dtype=float)
+                rsk.data[Velocity.longName][indices] = 1.0
+                slow = indices[indices.size // 2]
+                rsk.data[Velocity.longName][slow] = 0.0
+                expected.append(int(slow))
+
+            flagged = rsk.removeloops(profiles=[1, 2], direction="down", threshold=0.1)
+
+            self.assertEqual(sorted(int(i) for i in flagged), expected)
+
+    def test_removeloops_skips_empty_cast(self):
+        # A cast whose time range holds no samples in the schedule arrives as
+        # an empty index list; it must be skipped, not used as a float index.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.derivedepth()
+            rsk.derivevelocity()
+            cast = rsk.getprofilesindicessortedbycast(profiles=1, direction="down")[0]
+            with mock.patch.object(RSK, "getprofilesindicessortedbycast", return_value=[[], cast]):
+                flagged = rsk.removeloops(direction="down", threshold=0.1)
+
+            self.assertGreater(len(flagged), 0)
+            self.assertTrue(set(flagged) <= set(cast))
 
 
 class TestCorrectedO2Channels(unittest.TestCase):

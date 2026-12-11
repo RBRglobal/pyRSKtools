@@ -1066,7 +1066,8 @@ def removeloops(
     First, this method low-pass filters the depth channel with a 3-point running average boxcar window to reduce
     the effect of noise. Second, it calculates the velocity using a simple two-point finite difference scheme and
     interpolates the velocity back onto the original timestamps. Lastly, it flags samples associated with a profiling
-    velocity below the ``threshold`` value and replaces the corresponding points in all channels with NaN.
+    velocity below the ``threshold`` value and replaces the corresponding points with NaN in all channels except
+    ``pressure``, ``sea_pressure`` and ``depth``, which are kept so the flagged samples can still be located.
     Additionally, any data points with reversed pressure (i.e. decreasing pressure during downcast
     or increasing pressure during upcast) will be flagged as well, to ensure that data with above threshold
     velocity in a reversed loop are removed.
@@ -1078,7 +1079,7 @@ def removeloops(
     The input RSK must contain a ``depth`` channel. See :meth:`RSK.derivedepth()`.
 
     While the ``depth`` channel is filtered by a 3-point moving average in order to calculate the profiling velocity,
-    the ``depth`` channel in the :obj:`RSK.data` is not altered.
+    the ``pressure``, ``sea_pressure`` and ``depth`` channels in the :obj:`RSK.data` are not altered.
 
     Example:
 
@@ -1116,9 +1117,13 @@ def removeloops(
             profiles=profiles, direction=direction, schedule=scheduleId
         )
 
-    flagIndices = np.array([], dtype="int64")
+    castFlagIndices = []
     for i, indices in enumerate(profileIndices):
-        indices = np.array(indices)
+        # A cast whose time range holds no samples in this schedule has
+        # nothing to flag.
+        indices = np.asarray(indices, dtype=np.int64)
+        if indices.size == 0:
+            continue
         depth = utils.runavg(data[Depth.longName][indices], 3, "nan")
         velocity = data[Velocity.longName][indices]
         # acc = utils.calculatevelocity(Velocity, time) # a hidden argument
@@ -1134,16 +1139,16 @@ def removeloops(
             dIndices = (depth - cm) < 0
             fIndices = indices[np.logical_or(dIndices, vIndices)]
 
-        if fIndices.size > 0:
-            if flagIndices.size == 0:
-                flagIndices = np.append(flagIndices, fIndices)
-            else:
-                if flagIndices[-1] != fIndices[1]:
-                    flagIndices = np.append(flagIndices, fIndices)
-                else:
-                    flagIndices = np.append(flagIndices[:-1], fIndices)
+        castFlagIndices.append(fIndices)
 
-    flagChannels = [c for c in self.channelNames if c not in {"Depth", "Pressure", "Sea Pressure"}]
+    # Adjacent casts share their turning sample, so the same index can be
+    # flagged by both; keep each index once.
+    flagIndices = np.unique(np.concatenate(castFlagIndices or [np.array([], dtype="int64")]))
+    flagIndices = flagIndices.astype("int64")
+
+    # Position channels are kept so the flagged samples can still be located.
+    keptChannels = {Depth.longName, Pressure.longName, SeaPressure.longName}
+    flagChannels = [c for c in self.channelNames if c not in keptChannels]
 
     for chan in flagChannels:
         data[chan][flagIndices] = np.nan
