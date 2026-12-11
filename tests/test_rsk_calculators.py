@@ -523,6 +523,10 @@ class TestCalculators(unittest.TestCase):
             rsk.readdata()
             rsk.derivesalinity()
             rsk.deriveseapressure()
+            # The mRSKtools reference was computed on the undivided time
+            # series, so compare without cast regions (one segment). The
+            # per-cast computation is covered by test_derivebuoyancy_is_computed_per_cast.
+            rsk.regions = []
             rsk.derivebuoyancy()
 
             channelName = BuoyancyFrequencySquared.longName
@@ -615,6 +619,148 @@ class TestCalculators(unittest.TestCase):
                             rsk.data[Stability.longName][mask],
                             atol=1e-03,
                         )
+                    )
+
+    def test_derivebuoyancy_is_computed_per_cast(self):
+        # N^2 at a sample must come from its own segment only: computing it on
+        # the segment's samples alone gives the expected value. Segments are
+        # the casts and the stretches between them. Consecutive casts share
+        # their turning sample, which takes the later cast's value, so a cast
+        # is checked on every sample except one it hands to the next.
+        from scipy import interpolate
+
+        latitude = 45.0
+
+        def expected(rsk, idx):
+            SP = rsk.data[SeaPressure.longName][idx]
+            SA = gsw.SR_from_SP(rsk.data[Salinity.longName][idx])
+            CT = gsw.CT_from_t(SA, rsk.data[Temperature.longName][idx], SP)
+            n2Mid, pMid = gsw.Nsquared(SA, CT, SP, latitude)
+            n2 = interpolate.interp1d(pMid, n2Mid, kind="linear", fill_value="extrapolate")(SP)
+            return n2, n2 / gsw.grav(latitude, SP)
+
+        def check(rsk, idx):
+            expectedN2, expectedStability = expected(rsk, idx)
+            np.testing.assert_allclose(
+                rsk.data[BuoyancyFrequencySquared.longName][idx],
+                expectedN2,
+                rtol=1e-9,
+                atol=1e-12,
+            )
+            np.testing.assert_allclose(
+                rsk.data[Stability.longName][idx], expectedStability, rtol=1e-9, atol=1e-12
+            )
+
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.derivesalinity()
+            rsk.derivebuoyancy(latitude=latitude)
+
+            casts = [np.array(c) for c in rsk.getprofilesindicessortedbycast()]
+            self.assertGreater(len(casts), 2)
+            sharedCount = 0
+            for k, cast in enumerate(casts):
+                with self.subTest(cast=k):
+                    sharesLast = k + 1 < len(casts) and casts[k + 1][0] == cast[-1]
+                    sharedCount += int(sharesLast)
+                    expectedN2, expectedStability = expected(rsk, cast)
+                    owned = slice(0, -1 if sharesLast else None)
+                    np.testing.assert_allclose(
+                        rsk.data[BuoyancyFrequencySquared.longName][cast][owned],
+                        expectedN2[owned],
+                        rtol=1e-9,
+                        atol=1e-12,
+                    )
+                    np.testing.assert_allclose(
+                        rsk.data[Stability.longName][cast][owned],
+                        expectedStability[owned],
+                        rtol=1e-9,
+                        atol=1e-12,
+                    )
+            self.assertGreater(sharedCount, 0)
+
+            # Stretches outside the casts are computed on their own as well.
+            inCast = np.zeros(rsk.data.size, dtype=bool)
+            inCast[np.concatenate(casts)] = True
+            outside = np.flatnonzero(~inCast)
+            runs = np.split(outside, np.flatnonzero(np.diff(outside) > 1) + 1)
+            runs = [r for r in runs if r.size >= 3]
+            n2 = rsk.data[BuoyancyFrequencySquared.longName]
+            self.assertGreater(sum(np.isfinite(n2[r]).sum() for r in runs), 0)
+            for k, run in enumerate(runs):
+                with self.subTest(outsideRun=k):
+                    check(rsk, run)
+
+    def test_derivebuoyancy_short_segments_salinity_gaps_and_binned_data(self):
+        # A segment too short for N^2 (fewer than 3 samples) or without valid
+        # salinity gives NaN instead of values from other casts, and binned
+        # data is computed per binned profile.
+        import dataclasses
+        from scipy import interpolate
+
+        latitude = 45.0
+        N2 = BuoyancyFrequencySquared.longName
+
+        def expectedN2(rsk, idx):
+            SP = rsk.data[SeaPressure.longName][idx]
+            SA = gsw.SR_from_SP(rsk.data[Salinity.longName][idx])
+            CT = gsw.CT_from_t(SA, rsk.data[Temperature.longName][idx], SP)
+            n2Mid, pMid = gsw.Nsquared(SA, CT, SP, latitude)
+            return interpolate.interp1d(pMid, n2Mid, kind="linear", fill_value="extrapolate")(SP)
+
+        def load(rsk):
+            rsk.readdata()
+            rsk.deriveseapressure()
+            rsk.derivesalinity()
+
+        # Shorten one cast so one or two samples before the next cast fall
+        # outside every cast: they form a stretch of their own.
+        for gap in (1, 2):
+            with self.subTest(gap=gap), RSK(MATLAB_RSK.as_posix()) as rsk:
+                load(rsk)
+                timestamp = rsk.data["timestamp"]
+                casts = sorted(rsk.getregionsbytypes(RegionCast), key=lambda c: c.tstamp1)
+                k = next(
+                    i for i in range(len(casts) - 1) if casts[i].tstamp2 == casts[i + 1].tstamp1
+                )
+                end = int(np.flatnonzero(timestamp == casts[k].tstamp2)[0])
+                shortened = dataclasses.replace(casts[k], tstamp2=timestamp[end - gap - 1])
+                rsk.regions = [shortened if r is casts[k] else r for r in rsk.regions]
+                rsk.derivebuoyancy(latitude=latitude)
+                self.assertTrue(np.isnan(rsk.data[N2][end - gap : end]).all())
+                self.assertTrue(np.isfinite(rsk.data[N2][end - gap - 10 : end - gap]).any())
+
+        # A cast without valid salinity gives NaN on the samples it owns; a
+        # cast that does not touch it is unaffected.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            load(rsk)
+            casts = [np.array(c) for c in rsk.getprofilesindicessortedbycast()]
+            k = len(casts) // 2
+            rsk.data[Salinity.longName][casts[k]] = np.nan
+            rsk.derivebuoyancy(latitude=latitude)
+            self.assertTrue(np.isnan(rsk.data[N2][casts[k][:-1]]).all())
+            untouched = casts[k - 2]
+            self.assertGreater(np.isfinite(rsk.data[N2][untouched]).sum(), 0)
+            np.testing.assert_allclose(
+                rsk.data[N2][untouched][:-1],
+                expectedN2(rsk, untouched)[:-1],
+                rtol=1e-9,
+                atol=1e-12,
+            )
+
+        # After binaverage each binned downcast is computed on its own bins.
+        with RSK(MATLAB_RSK.as_posix()) as rsk:
+            load(rsk)
+            rsk.binaverage(binBy="sea_pressure", binSize=1.0, direction="down")
+            rsk.derivebuoyancy(latitude=latitude)
+            downcasts = [np.array(c) for c in rsk.getprofilesindicessortedbycast(direction="down")]
+            self.assertGreater(len(downcasts), 2)
+            for k, cast in enumerate(downcasts):
+                with self.subTest(binnedDowncast=k):
+                    self.assertGreater(np.isfinite(rsk.data[N2][cast]).sum(), 0)
+                    np.testing.assert_allclose(
+                        rsk.data[N2][cast], expectedN2(rsk, cast), rtol=1e-9, atol=1e-12
                     )
 
     def test_derivesigma(self):

@@ -8,6 +8,7 @@ import numpy.typing as npt
 import gsw
 from scipy import interpolate
 import re
+from operator import attrgetter
 
 # Module imports
 from pyrsktools.datatypes import *
@@ -786,6 +787,54 @@ def deriveO2(
         self._derivesaturation(schedules)
 
 
+def _castsegments(self: RSK, timestamp: npt.NDArray) -> List[npt.NDArray]:
+    """Split a series into independently processed segments.
+
+    Each cast is one segment (holding all of its samples, including the
+    turning sample it shares with the neighbouring cast), and each run of
+    samples outside any cast is another. Without casts, the whole series is
+    a single segment. Casts come first, in order of their start time, so
+    writing the segments in order lets the later cast own a shared sample;
+    the runs outside casts share no samples with them.
+    """
+    inCast = np.zeros(timestamp.size, dtype=bool)
+    segments = []
+    casts = sorted(self.getregionsbytypes(RegionCast), key=attrgetter("tstamp1"))
+    for cast in casts:
+        indices = np.flatnonzero((timestamp >= cast.tstamp1) & (timestamp <= cast.tstamp2))
+        inCast[indices] = True
+        segments.append(indices)
+
+    outside = np.flatnonzero(~inCast)
+    if outside.size > 0:
+        runs = np.split(outside, np.flatnonzero(np.diff(outside) > 1) + 1)
+        segments.extend(runs)
+
+    return [s for s in segments if s.size > 0]
+
+
+def _buoyancyfrequencysquared(
+    salinity: npt.NDArray, temperature: npt.NDArray, seaPressure: npt.NDArray, latitude: float
+) -> npt.NDArray:
+    """N^2 (TEOS-10) at each sample of one contiguous segment."""
+    if seaPressure.size < 3:
+        # Fewer than two midpoints: nothing to interpolate from.
+        return np.full(seaPressure.size, np.nan)
+
+    absoluteSalinity = gsw.SR_from_SP(salinity)  # Assume SA ~= SR
+    conservativeTemperature = gsw.CT_from_t(absoluteSalinity, temperature, seaPressure)
+    buoyancyMid, pressureMid = gsw.Nsquared(
+        absoluteSalinity, conservativeTemperature, seaPressure, latitude
+    )
+    buoyancy: npt.NDArray = interpolate.interp1d(
+        ma.getdata(pressureMid),
+        ma.getdata(buoyancyMid),
+        kind="linear",
+        fill_value="extrapolate",
+    )(ma.getdata(seaPressure))
+    return buoyancy
+
+
 def derivebuoyancy(
     self: RSK,
     latitude: float = 45.0,
@@ -802,6 +851,11 @@ def derivebuoyancy(
             Defaults to "all", which means every available schedule. Possible inputs can be "wave", ["wave", "continuous"], etc.
 
     Derives buoyancy frequency and stability using the TEOS-10 GSW toolbox library.
+    When the data contains casts (see :meth:`.RSK.computeprofiles`), each cast is computed on its own samples only,
+    as is each stretch of data between casts; without casts, the whole time series is computed at once.
+    The turning sample shared by two consecutive casts takes the value computed for the later cast.
+    A cast or stretch with fewer than 3 samples, or without valid salinity, gives NaN rather than values borrowed
+    from other casts.
     The result is added to the corresponding :obj:`.RSK.dataArrays` field of the current RSK instance, and metadata in :obj:`.RSK.channels` is updated.
     Dependencies: this method needs populated salinity and sea pressure channels. Salinity is never auto-derived, so an
     absent or entirely-NaN salinity channel raises a ``ValueError`` (derive it first with :meth:`.RSK.derivesalinity`).
@@ -836,29 +890,27 @@ def derivebuoyancy(
     else:
         data_list = [self.data]
 
+    if seawaterLibrary != "TEOS-10":
+        raise ValueError(f"Invoked with unsupported seawater library: {seawaterLibrary}")
+
     # Compute for each schedule
     for data, scheduleId in zip(data_list, schedule_list):
         temperature = data[Temperature.longName]
         salinity = data[Salinity.longName]
         seaPressure = data[SeaPressure.longName]
 
-        # Calculate buoyancy frequency squared (N^2) and stability
-        if seawaterLibrary == "TEOS-10":
-            absoluteSalinity = gsw.SR_from_SP(salinity)  # Assume SA ~= SR
-            conservativeTemperature = gsw.CT_from_t(absoluteSalinity, temperature, seaPressure)
-            buoyancyMid, pressureMid = gsw.Nsquared(
-                absoluteSalinity, conservativeTemperature, seaPressure, latitude
+        # N^2 comes from differences between neighbouring samples, so it is
+        # computed within each cast (and each stretch between casts) on its
+        # own; otherwise a sample would pick up values from other casts that
+        # passed the same pressure. Casts are written in order of start time,
+        # so the turning sample shared by two casts takes the later cast's
+        # value.
+        buoyancy = np.full(seaPressure.size, np.nan)
+        for segment in _castsegments(self, data["timestamp"]):
+            buoyancy[segment] = _buoyancyfrequencysquared(
+                salinity[segment], temperature[segment], seaPressure[segment], latitude
             )
-            gravity = gsw.grav(latitude, seaPressure)
-            buoyancy = interpolate.interp1d(
-                ma.getdata(pressureMid),
-                ma.getdata(buoyancyMid),
-                kind="linear",
-                fill_value="extrapolate",
-            )(ma.getdata(seaPressure))
-            stability = buoyancy / gravity
-        else:
-            raise ValueError(f"Invoked with unsupported seawater library: {seawaterLibrary}")
+        stability = buoyancy / gsw.grav(latitude, seaPressure)
 
         self.appendchannel(BuoyancyFrequencySquared, buoyancy, 0, 1, scheduleId=scheduleId)
         self.appendchannel(Stability, stability, 0, 1, scheduleId=scheduleId)
