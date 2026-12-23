@@ -1322,16 +1322,16 @@ def _deriveWilson(S: npt.NDArray, T: npt.NDArray, SP: npt.NDArray) -> npt.NDArra
         - 2.6045e-4 * np.power(T, 3)
         + 7.9851e-6 * np.power(T, 4)
     )
-    cs = (1.39799 - 1.69202e-3 * (S - 35.0)) * (S - 35.0)
+    cs = (1.39799 + 1.69202e-3 * (S - 35.0)) * (S - 35.0)
     cp = (
         1.63432 * SP
-        - 1.06768e-3 * np.power(SP, 2)
+        + 1.06768e-3 * np.power(SP, 2)
         + 3.73403e-6 * np.power(SP, 3)
         - 3.6332e-8 * np.power(SP, 4)
     )
 
     cstp = (
-        -1.1244e-10 * T
+        -1.1244e-2 * T
         + 7.7711e-7 * np.power(T, 2)
         + 7.85344e-4 * SP
         - 1.3458e-5 * np.power(SP, 2)
@@ -1341,15 +1341,9 @@ def _deriveWilson(S: npt.NDArray, T: npt.NDArray, SP: npt.NDArray) -> npt.NDArra
     cstp = cstp * (S - 35.0)
     cstp = (
         cstp
-        + SP
-        * (
-            -1.8974e-3 * T
-            + 7.6287e-5 * np.power(T, 2)
-            + 4.6176e-7 * np.power(T, 3)
-            + np.power(SP, 2) * (-2.6301e-5 * T + 1.9302e-7 * np.power(T, 2))
-            - 2.0831e-7 * np.power(SP, 3)
-        )
-        * T
+        + SP * (-1.8974e-3 * T + 7.6287e-5 * np.power(T, 2) + 4.6176e-7 * np.power(T, 3))
+        + np.power(SP, 2) * (-2.6301e-5 * T + 1.9302e-7 * np.power(T, 2))
+        - 2.0831e-7 * np.power(SP, 3) * T
     )
     SS: npt.NDArray = 1449.14 + ct + cs + cp + cstp
 
