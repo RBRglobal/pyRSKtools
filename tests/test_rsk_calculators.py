@@ -961,6 +961,53 @@ class TestCalculators(unittest.TestCase):
                     self.assertTrue(rsk.channelexists(channelName))
                     self.assertTrue(any(ch.longName == channelName for ch in rsk.channels))
 
+    def test_derivesoundspeed_wilson_reference(self):
+        # Reference values come from Wilson's original equation, with pressure in kg/cm^2
+        # (1 dbar = 10 / 98.0665 kg/cm^2) and the same ITS-90 to IPTS-68 temperature
+        # conversion. The code uses the same equation rescaled to MPa, so the two agree
+        # only to the rounding of the rescaled coefficients (< 1e-4 m/s). At salinity 35
+        # near the surface the salinity and pressure terms vanish, so check fresh, brackish
+        # and Mediterranean water at depth as well.
+        from pyrsktools._rsk.calculators import _deriveWilson, _deriveUnesco
+
+        # (salinity, temperature degC ITS-90, sea pressure dbar, sound speed m/s)
+        reference = np.array(
+            [
+                (0.0, 20.0, 0.0, 1482.9812),
+                (0.0, 0.0, 0.0, 1402.2831),
+                (7.0, 10.0, 100.0, 1457.1682),
+                (20.0, 25.0, 500.0, 1526.4617),
+                (35.0, 10.0, 0.0, 1490.2359),
+                (35.0, 5.0, 1000.0, 1487.2290),
+                (35.0, 2.0, 4000.0, 1525.0842),
+                (34.7, 1.5, 6000.0, 1557.3550),
+                (38.5, 13.9, 3000.0, 1557.4820),
+                (40.0, 30.0, 8000.0, 1683.7186),
+            ]
+        )
+        S, T, SP, expected = reference.T
+        SP_before = SP.copy()
+
+        result = _deriveWilson(S, T, SP)
+
+        self.assertTrue(np.allclose(result, expected, rtol=0, atol=1e-3))
+        self.assertTrue(np.array_equal(SP, SP_before))
+
+        # Independent check: Wilson and UNESCO (Chen and Millero) are separate fits to
+        # sound speed in seawater and stay within 1.5 m/s of each other over this range.
+        S, T, SP = (
+            a.ravel()
+            for a in np.meshgrid(
+                np.linspace(0.0, 40.0, 9),
+                np.linspace(0.0, 30.0, 7),
+                np.linspace(0.0, 8000.0, 9),
+                indexing="ij",
+            )
+        )
+        wilson = _deriveWilson(S, T, SP)
+        unesco = _deriveUnesco(S, T, SP.copy())
+        self.assertLess(np.max(np.abs(wilson - unesco)), 1.5)
+
     def test_deriveA0A(self):
         with RSK(BPR_RSK.as_posix()) as rsk:
             rsk.readdata()
